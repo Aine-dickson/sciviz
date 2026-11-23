@@ -75,11 +75,15 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **C5 build, on Sonnet:** steps B4 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
-   `c5-digestive-adaptation`.
-   - B1 (`obj_import`), B2 (`mesh_repair`) and B3 (`centreline`) are done. B3's results are recorded after section 3
-     of the design.
-   - The upper tract already traces cleanly: no split rings, and every point inside its organ.
+1. **C5 build, on Sonnet:** steps B5 and B6 of `docs/digestive-adaptation.md` section 3, on `c5-digestive-adaptation`.
+   - B1 to B4 are done. The fixtures `fixtures/structures/digestive-bp3d.svfmesh` and `digestive-bp3d.tract.ron` are
+     committed: 14 path organs and the appendix, made with tool commit `0f0f854`. Results are after section 3 of the
+     design.
+   - B5's kit reads the tract file (`svf_core::tract::TractFile`), not the dataset. The `Flow` joins consecutive organs'
+     centrelines; their ends are within 5 mm (the fixture test checks this).
+   - The small-intestine paths run through the chunk joins (D4 as amended): all points are inside, but the largest
+     turn is 109°. Look at the flow there in B6's screenshots.
+   - Regenerating the fixtures needs `datasets/bodyparts3d/gut-obj/` (FJ2563 to FJ2628, unpacked from the zip).
    - B2 found that after an exact weld **every gut element is already a closed single shell**. Nothing is capped, so the
      outer tract ends use D2's farthest-vertices rule, and B3's closed test cases are the ones that matter. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
    the B3 centreline checks fail in a way the fallback there does not cover, or if a measurement contradicts section 1.
