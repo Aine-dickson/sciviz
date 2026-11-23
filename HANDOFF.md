@@ -75,9 +75,11 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **C5 build, on Sonnet:** steps B3 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
+1. **C5 build, on Sonnet:** steps B4 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
    `c5-digestive-adaptation`.
-   - B1 (`obj_import`) and B2 (`mesh_repair`) are done.
+   - B1 (`obj_import`), B2 (`mesh_repair`) and B3 (`centreline`) are done. B3's results are recorded after section 3
+     of the design.
+   - The upper tract already traces cleanly: no split rings, and every point inside its organ.
    - B2 found that after an exact weld **every gut element is already a closed single shell**. Nothing is capped, so the
      outer tract ends use D2's farthest-vertices rule, and B3's closed test cases are the ones that matter. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
    the B3 centreline checks fail in a way the fallback there does not cover, or if a measurement contradicts section 1.

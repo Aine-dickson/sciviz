@@ -54,7 +54,9 @@ reproduced by the tool in step B2.
     with negatives clamped to a small positive value, and solve by conjugate gradient. The surface is closed, so the two
     patches are its only boundary conditions.
   - Take N level sets of u (each a ring around the tube) and use each ring's length-weighted centroid as a point.
-  - Then smooth lightly and resample at even arc length.
+  - Then smooth lightly and resample at even arc length. The smoothing is Taubin smoothing (λ 0.5, μ −0.53, two
+    passes): plain averaging pulled a tight helix 0.26 r towards its axis and cut its length by 3%; Taubin keeps the
+    length to 0.7%.
   - This needs no step size, does not cut neighbouring coil loops at tight bends (a plane would), and handles the bag-shaped
     stomach.
   - Solve on the welded mesh. Since nothing is capped on this data, no cap fan can bend the field.
@@ -132,6 +134,23 @@ reproduced by the tool in step B2.
   - the small intestine's sections highlighted in turn as the food passes.
   - Check: it compiles and plays in the Explorer, with screenshots in `docs/evidence/c5-digestive/` that Claude looks at.
     Its fidelity is scored and its audit recorded with the item. The user then hand-tests it.
+
+**B3 results (2026-11-23, `svf_core::centreline`):**
+
+| Case | Worst distance from the exact curve | Limit | Length |
+|---|---|---|---|
+| Open quarter torus | 0.0014 | 0.2 | 15.706 against 15.708 |
+| Closed quarter torus, away from the ends | 0.0018 | 0.2 | – |
+| Closed quarter torus, including the cap ends | 0.21 | – | – |
+| Closed capsule | 8e-15 | 0.2 | – |
+| Tight helix, turns 0.4 apart | 0.12 | 0.2, the design's 0.4 tightened | 150.4 against 151.4 |
+
+The figures are for r = 2. The ends of the closed torus sit at the patch centroids, so that last-but-two row is expected.
+On the real data:
+
+- the oesophagus (281 mm), stomach (194 mm) and duodenum (201 mm) each give 63 rings with no splits, using cotangent
+  weights;
+- every centreline point is inside its organ, by winding number. That includes the stomach, which was only to be reported.
 
 B3 is the only step with real numerical risk. If the cotangent field misbehaves on the coarse chunks (a level set that
 breaks into several rings at one value), use uniform weights for that chunk. The report must name every chunk where this
