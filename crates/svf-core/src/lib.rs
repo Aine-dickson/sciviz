@@ -38,6 +38,7 @@ pub mod structure_mesh;
 pub mod structure_section;
 pub mod surface_inspection;
 pub mod surface_triangulation;
+pub mod tract;
 pub mod unstructured;
 pub mod unstructured_topology;
 pub mod vector_glyphs;

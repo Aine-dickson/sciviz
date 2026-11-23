@@ -265,11 +265,12 @@ pub fn harmonic_field(points: &[P3], triangles: &[[u32; 3]], zero: &[u32], one: 
     Ok((0..n).map(|v| fixed[v].unwrap_or_else(|| x[slot[v]])).collect())
 }
 
-/// One level set: its length-weighted centroid and how many separate rings it has. `None` when it does not cross.
+/// One level set: the length-weighted centroid of its longest ring, and how many separate rings it has. `None` when
+/// it does not cross. When a level splits (a small extra ring near a patch edge, typically), the longest ring is the
+/// one around the tube.
 fn level_ring(points: &[P3], triangles: &[[u32; 3]], u: &[f64], level: f64) -> Option<(P3, usize)> {
-    let mut sum = [0.0; 3];
-    let mut total = 0.0;
     let mut segments: Vec<((u32, u32), (u32, u32))> = Vec::new();
+    let mut weighted: Vec<(P3, f64)> = Vec::new(); // per segment: midpoint and length
     for t in triangles {
         let above = t.map(|v| u[v as usize] >= level);
         if above[0] == above[1] && above[1] == above[2] {
@@ -285,16 +286,11 @@ fn level_ring(points: &[P3], triangles: &[[u32; 3]], u: &[f64], level: f64) -> O
             }
         }
         if ends.len() == 2 {
-            let len = dist(ends[0].1, ends[1].1);
-            let mid = lerp(ends[0].1, ends[1].1, 0.5);
-            for k in 0..3 {
-                sum[k] += mid[k] * len;
-            }
-            total += len;
+            weighted.push((lerp(ends[0].1, ends[1].1, 0.5), dist(ends[0].1, ends[1].1)));
             segments.push((ends[0].0, ends[1].0));
         }
     }
-    if segments.is_empty() || total <= 0.0 {
+    if segments.is_empty() {
         return None;
     }
     // Rings: segments joined where they share a crossed edge.
@@ -320,12 +316,32 @@ fn level_ring(points: &[P3], triangles: &[[u32; 3]], u: &[f64], level: f64) -> O
         }
     }
     let rings = (0..parent.len()).filter(|&i| find(&mut parent, i) == i).count();
-    Some((sum.map(|s| s / total), rings))
+    // Length and weighted sum per ring; keep the longest (ties: the ring found first, so the result is deterministic).
+    let mut per_ring: Vec<(usize, f64, P3)> = Vec::new();
+    for (seg, &(mid, len)) in segments.iter().zip(&weighted) {
+        let root = find(&mut parent, ids[&seg.0]);
+        let entry = match per_ring.iter_mut().find(|r| r.0 == root) {
+            Some(r) => r,
+            None => {
+                per_ring.push((root, 0.0, [0.0; 3]));
+                per_ring.last_mut().expect("just pushed")
+            }
+        };
+        entry.1 += len;
+        for k in 0..3 {
+            entry.2[k] += mid[k] * len;
+        }
+    }
+    let best = per_ring.iter().fold(None::<&(usize, f64, P3)>, |b, r| if b.is_none_or(|b| r.1 > b.1) { Some(r) } else { b })?;
+    if best.1 <= 0.0 {
+        return None;
+    }
+    Some((best.2.map(|s| s / best.1), rings))
 }
 
 /// Taubin smoothing (a shrinking step, then a slightly larger inflating one): removes point-to-point jitter without
 /// pulling a curve towards its centre of curvature, as plain averaging does. The ends stay put.
-fn smooth(line: &mut [P3], passes: usize) {
+pub fn smooth(line: &mut [P3], passes: usize) {
     const LAMBDA: f64 = 0.5;
     const MU: f64 = -0.53;
     for _ in 0..passes {
@@ -338,6 +354,21 @@ fn smooth(line: &mut [P3], passes: usize) {
             }
         }
     }
+}
+
+/// Generalised winding number of a closed outward surface around `q`: about 1 inside, 0 outside (sums over
+/// several closed shells, so 0.5 is the inside threshold for a body made of shells that touch).
+#[must_use]
+pub fn winding_number(points: &[P3], triangles: &[[u32; 3]], q: P3) -> f64 {
+    let mut total = 0.0;
+    for t in triangles {
+        let [a, b, c] = t.map(|v| sub(points[v as usize], q));
+        let (la, lb, lc) = (dot(a, a).sqrt(), dot(b, b).sqrt(), dot(c, c).sqrt());
+        let num = dot(a, cross(b, c));
+        let den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
+        total += 2.0 * num.atan2(den);
+    }
+    total / (4.0 * std::f64::consts::PI)
 }
 
 /// `samples` points evenly spaced by arc length along a polyline, ends included.
@@ -576,17 +607,13 @@ mod tests {
         assert_eq!(harmonic_field(&p, &t, &[9999], &b, Weights::Cotangent), Err(CentrelineError::BadIndex));
     }
 
-    /// Generalised winding number of a closed outward surface around `q` (about 1 inside, 0 outside).
-    fn winding(points: &[P3], triangles: &[[u32; 3]], q: P3) -> f64 {
-        let mut total = 0.0;
-        for t in triangles {
-            let [a, b, c] = t.map(|v| sub(points[v as usize], q));
-            let (la, lb, lc) = (dot(a, a).sqrt(), dot(b, b).sqrt(), dot(c, c).sqrt());
-            let num = dot(a, cross(b, c));
-            let den = la * lb * lc + dot(a, b) * lc + dot(b, c) * la + dot(c, a) * lb;
-            total += 2.0 * num.atan2(den);
-        }
-        total / (4.0 * std::f64::consts::PI)
+    #[test]
+    fn the_winding_number_tells_inside_from_outside() {
+        let (p, t, _, _) = tube(quarter_torus, |_| [0.0, 0.0, 1.0], RT, 30, 16);
+        let (_, closed) = crate::mesh_repair::close(&p, &t).unwrap();
+        let inside = winding_number(&closed.points, &closed.triangles, quarter_torus(0.5));
+        let outside = winding_number(&closed.points, &closed.triangles, [0.0, 0.0, 0.0]);
+        assert!((inside - 1.0).abs() < 1e-9 && outside.abs() < 1e-9, "{inside} {outside}");
     }
 
     /// Smoke test on the real upper tract when the local dataset is present: no split rings, and the share of
@@ -615,7 +642,7 @@ mod tests {
             let c = centreline(&organ.points, &organ.triangles, &entry, &exit, &CentrelineOptions::default())
                 .unwrap_or_else(|e| panic!("{name}: {e}"));
             let inner = &c.points[1..c.points.len() - 1];
-            let inside = inner.iter().filter(|&&q| winding(&organ.points, &organ.triangles, q) > 0.5).count();
+            let inside = inner.iter().filter(|&&q| winding_number(&organ.points, &organ.triangles, q) > 0.5).count();
             eprintln!(
                 "{name}: patches {} and {} vertices, {:?}, rings {}, split levels {}, length {:.0} mm, inside {inside}/{}",
                 entry.len(), exit.len(), c.weights, c.rings, c.split_levels, c.length(), inner.len()

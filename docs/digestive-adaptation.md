@@ -23,7 +23,7 @@ reproduced by the tool in step B2.
 - **The source gives the order in six sections:** proximal, middle and distal jejunum, then proximal, middle and distal
   ileum, as FMA concepts in `partof_element_parts.txt`. Inside each section, the order with the least total gap (exact
   search, Held-Karp) runs from FJ2606 to FJ2599.
-  - Every one of its 54 joins is **1.5 mm or less**, and the total is 39 mm.
+  - Every one of its 54 joins is **1.52 mm or less**, and the total is 39 mm.
   - It almost matches the FJ numbering. There are three departures: FJ2628 leads the middle jejunum, FJ2612 and FJ2613
     swap, and FJ2575 ends the proximal ileum.
   - Two independent signals, contact and the source's numbering, agree on the order.
@@ -61,8 +61,18 @@ reproduced by the tool in step B2.
     stomach.
   - Solve on the welded mesh. Since nothing is capped on this data, no cap fan can bend the field.
 - **D4. Small-intestine order: the source's sections, then the least-gap chain inside each** (section 1). The tool computes
-  it, records it with its gaps, and checks it against the FJ numbering. Each chunk gets its own centreline (D2, D3), and
-  the centrelines are joined end to end.
+  it, records it with its gaps, and checks it against the FJ numbering.
+  - **Amended in B4: a section's path runs through the joins, not through per-chunk centrelines.**
+  - Why: a chunk is about as long as the tube is wide, so a path inside one chunk is not defined at this resolution.
+    Where a chunk's two neighbours touch it close together (7 mm apart on a 45 mm chunk), its own field line ran out
+    into the lump and came back. Those turns reached 176°, and 35% of the chunks' levels split.
+  - What it does instead:
+    - The path goes through the join points. A join point is the midpoint of the two facing contact patches' centroids.
+    - The corners are rounded (Chaikin, 3 passes), and the path is spaced at 5 mm.
+    - Any point outside the body is pulled towards the chunks' own field lines, which are all inside, by the least move
+      that brings it in. This alternates with Taubin smoothing, 4 rounds, ending on a pull.
+  - Result: no point is outside, and the largest turn is 109°, with 9 turns over 60° in all six sections. The
+    single-element organs keep their D3 centrelines, with no turn over 49°.
 - **D5. Bodies for teaching, chunks for provenance.** The small intestine is **six bodies, one per section**. Each body is
   the union of its capped chunks; disjoint closed shells keep the body closed. Each body's provenance lists its FJ IDs.
   The other organs are one body each:
@@ -70,16 +80,18 @@ reproduced by the tool in step B2.
   - caecum (FJ2599), appendix (FJ2565);
   - ascending, transverse and descending colon (the descending including the sigmoid), and rectum.
 - **D6. Frame:**
-  - millimetres become centimetres;
+  - the units stay millimetres, like the heart's, so the transform is rigid, as `Provenance.frame_transform` requires
+    (amended in B4; the plan said centimetres);
   - the source's z up becomes +Y;
-  - the body's front faces the default camera;
-  - the whole tract is centred.
+  - the body's front is +Z, and X = Y × Z is the patient's left, which is the viewer's right in a front view;
+  - the whole tract is centred on its bounding box.
 
-  The tool determines front from the anatomy (the stomach lies to the body's left and in front of the spine) and asserts it.
-  The transform goes into `Provenance.frame_transform`.
+  The tool determines front from the anatomy and asserts it: the transverse colon lies in front of the rectum, and the
+  descending colon lies to the patient's left of the ascending colon (164 mm). The transform goes into
+  `Provenance.frame_transform`.
 - **D7. The repo carries derived files only.**
   - The tool reads `datasets/bodyparts3d/` (local and gitignored) and writes `fixtures/structures/digestive-bp3d.svfmesh`
-    (CC BY-SA, about 1 MB) plus `fixtures/structures/digestive-bp3d.centrelines.ron`.
+    (CC BY-SA, 0.60 MB) plus `fixtures/structures/digestive-bp3d.tract.ron` (a `svf_core::tract::TractFile`).
   - The centrelines file holds the points and, per organ, the order, the gaps and the source IDs.
   - Item compilation never needs the dataset, so a fresh checkout builds and tests without it.
   - Attribution follows the audit's section 2.
@@ -145,12 +157,33 @@ reproduced by the tool in step B2.
 | Closed capsule | 8e-15 | 0.2 | – |
 | Tight helix, turns 0.4 apart | 0.12 | 0.2, the design's 0.4 tightened | 150.4 against 151.4 |
 
-The figures are for r = 2. The ends of the closed torus sit at the patch centroids, so that last-but-two row is expected.
+The figures are for r = 2. The ends of the closed torus sit at the patch centroids, so the third row's larger figure is expected.
 On the real data:
 
 - the oesophagus (281 mm), stomach (194 mm) and duodenum (201 mm) each give 63 rings with no splits, using cotangent
   weights;
 - every centreline point is inside its organ, by winding number. That includes the stomach, which was only to be reported.
+
+**B4 results (2026-11-23, `examples/digestive_adapt.rs`):**
+
+- The order and gaps reproduce section 1 exactly: the same 55-chunk order, 39.2 mm in all, worst join 1.52 mm, and three
+  departures from the FJ numbering.
+- Small chunks whose neighbours touch them close together had 1 or 2 vertices in both patches, 14 chunks in all. Each such
+  vertex goes to the nearer neighbour, and the tool prints each case.
+- No element needed repair beyond the weld; the tool stops if one does.
+- Volumes:
+  - the single-element organs are 0.5–2.2% above their stated volumes (the caecum, a small element, 3.8%);
+  - the small-intestine sections are 4.2–4.8% above.
+- Centreline lengths:
+  - oesophagus 281 mm, stomach 194, duodenum 201;
+  - small intestine 1,288 mm over its six sections (180, 146, 258, 255, 218 and 231). This is the coil as packed in the
+    data, not the about 6 m of a living gut;
+  - caecum 47, ascending colon 180, transverse colon 200, descending colon 279, rectum 120.
+- Every inner centreline point is inside its organ, by winding number.
+- The container is 0.60 MB with 15 bodies; the tract file is 36 kB.
+- A rerun gives byte-identical files.
+- `tests/digestive_tract_fixture.rs` checks the committed files without the dataset: the path, closed bodies, joins and
+  gaps, volumes, points inside, and ends that meet.
 
 B3 is the only step with real numerical risk. If the cotangent field misbehaves on the coarse chunks (a level set that
 breaks into several rings at one value), use uniform weights for that chunk. The report must name every chunk where this
