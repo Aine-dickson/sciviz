@@ -1,6 +1,6 @@
 # SVF handoff
 
-Last updated: 2026-11-23 (late night, after C3, C4 and the C5 audit). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
+Last updated: 2026-11-23 (after C1 to C4 were merged and the C5 step 2 design was written). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
 (everything up to this date) and `docs/MILESTONES.md`. Design contracts live in `docs/<feature>.md`.
 
 ## Objective
@@ -23,21 +23,24 @@ with about 75% confidence that SVF produces valuable output across several subje
   - twelve proof-of-concept items in biology, chemistry and physics.
 - The proof-of-concept items have done their job: the **authoring convention is agreed** (`docs/authoring-convention.md`,
   decisions in section 9). Items are now polished towards reality through kits, one fidelity level at a time.
-- **C3 and C4 are done** on local branch `c3-circuit-kit` (2 commits stacked on `c1-fidelity-register`, which was rebased
-  onto `main` after #73-#83 were merged; no PRs, nothing pushed). Item documents (`fixtures/items/*.item.ron`) compile
-  through kits (`svf_core::item`, the `Kit` trait, `svf_core::kits::{circuit, chemistry}`) to structure files. The Explorer
-  opens them directly. Three items have been re-authored: the circuit, the water reaction and salt dissolving. Design,
-  results, costs and limits: `docs/item-document.md`. Chemistry data has one source: `svf_core::chemistry_library`.
-- **C5 step 1 (dataset audit) is done:** `docs/biology-dataset-audit.md`. BodyParts3D was chosen and downloaded to
-  `datasets/bodyparts3d/`. Its meshes are open and come in pieces, and its licence notices conflict; both are recorded. The
-  adaptation plan is in section 4 of that file.
+- **C1 to C4 are merged into `main`** (#84, #85, squash-merged on 2026-11-23 with the user's OK).
+  - C1 is the fidelity scores (`docs/item-output-bar.md`).
+  - C2 is the engine gaps: smooth shading, the `Turn` hinge, rounded routes, group `Grow`/`Turn`, and `Cone`.
+    Specs: `docs/animation-design.md` sections 27 to 30.
+  - C3 and C4 are item documents (`fixtures/items/*.item.ron`), compiled through kits (`svf_core::item`,
+    `kits::{circuit, chemistry}`). Design: `docs/item-document.md`.
+  - The user hand-tested the three re-authored items live. They work. The labels drifted after a resize; that is fixed
+    (the live camera now takes the surface aspect).
+- **C5:**
+  - Step 1, the audit, is done: `docs/biology-dataset-audit.md`. The user decided that share-alike output is accepted and
+    that the small intestine is in scope.
+  - The **step 2 design is decided: `docs/digestive-adaptation.md`**. It covers the measurements, decisions D1 to D8, and
+    build steps B1 to B6 with acceptance checks.
+  - Work is on branch `c5-digestive-adaptation`. The gut OBJs are unpacked to `datasets/bodyparts3d/gut-obj/` (local
+    only).
 - **C6 is prepared:** `docs/authoring-guide.md` is the page the user writes an item from.
-- **C1 and C2 are done** on branch `c1-fidelity-register` (7 commits on `main`, local only, no PR yet): fidelity scores
-  (`docs/item-output-bar.md`), smooth shading, `Turn` hinge (`about`), rounded routes (`corner_radius`), group `Grow`/`Turn`
-  (`each`), and `Cone` plus `point_along` for direction markers. Specs: `docs/animation-design.md` sections 27 to 30. What was
-  decided on the way, and what the user must look at: `docs/while-you-slept-2026-11-23.md`.
-- The PR stack #73 to #83 is merged into `main`. New work stacks on `c3-circuit-kit`. **Nothing is merged without the user's
-  explicit OK.** Never force-push.
+- **Nothing is merged without the user's explicit OK.** Never force-push. For stacked PRs that are squash-merged: retarget
+  the next PR, then `git merge -s ours origin/main` into its head, after checking that main's tree equals the previous head.
 
 ## Decisions not to revisit
 
@@ -63,7 +66,8 @@ with about 75% confidence that SVF produces valuable output across several subje
   `VseprDemo` fields.
 - Labels: the reference axis shows faintly through the caption panel; key swatches look lighter than the lit particles.
 - KiTS licence unresolved (CC BY-NC-SA vs CC BY 3.0); the kidney stays a paused probe.
-- Still owed by the user: a live look at the ten timelines, caption wording and pacing, and citations for the authored items.
+- Still owed by the user: caption wording and pacing, and citations for the authored items. The three re-authored items
+  have been seen live; the other proof-of-concept timelines have not.
 - PR #41 (VSEPR schematic view) is **superseded**: `main` already has `vsepr_view.rs` in a newer form (checked 2026-11-23).
   Closing it is the user's call.
 - A `Grow`/`Turn` on a part that has children now takes the children with it (group transforms); a parent that owns geometry
@@ -71,17 +75,11 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **The user:**
-   - Read `docs/while-you-slept-2026-11-23.md` (C1 to C4) and look at the evidence in `docs/evidence/c3-circuit-kit/` and
-     `docs/evidence/c4-chemistry-kits/`.
-   - Say whether to open PRs: C1+C2 (`c1-fidelity-register`), then C3+C4 (`c3-circuit-kit`, stacked on it).
-   - Decided 2026-11-23: share-alike output for BodyParts3D geometry is accepted; the small intestine is in scope for C5.
+1. **C5 build, on Sonnet:** steps B1 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
+   `c5-digestive-adaptation`. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
+   the B3 centreline checks fail in a way the fallback there does not cover, or if a measurement contradicts section 1.
 2. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
-   It can run before C5: the circuit and chemistry kits are enough.
-3. **C5 step 2 (Opus design first):** the BodyParts3D adaptation and centrelines, following
-   `docs/biology-dataset-audit.md` section 4. Start with the capping design question there.
-
-Model: C5's capping and centreline design is Opus; the OBJ reader and the kit wiring after that are Sonnet.
+   It can run at any time.
 
 ## Verified
 

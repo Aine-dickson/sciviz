@@ -1,6 +1,7 @@
 # Biology dataset audit for C5 (digestive system)
 
-Date: 2026-11-23. Status: **C5 step 1 (audit) done; adaptation not started.** Part of `docs/authoring-convention.md` section 8, C5.
+Date: 2026-11-23. Status: **C5 step 1 (audit) done. The step 2 design is in `docs/digestive-adaptation.md`, which
+replaces section 4 below where the two differ.** Part of `docs/authoring-convention.md` section 8, C5.
 Decision D4 applies: any source may be used if its licence terms are honoured, including attribution, and share-alike for
 derived geometry.
 
@@ -47,7 +48,7 @@ FMA concept IDs map to mesh elements (FJ files) through `partof_element_parts.tx
 | Rectum (FMA14544) | FJ2571 | 2,118 | 138 | 5 | 62 × 62 × 117 |
 | Transverse colon (FMA14546) | FJ2572 | 3,472 | 452 | 2 | 185 × 90 × 71 |
 | Large-intestine part FJ2569 | FJ2569 | 13,342 | 13,436 | 1,930 | 170 × 98 × 187 (fragments: leave out) |
-| Small intestine (FMA7200) | about 30 elements, FJ2573 onwards | – | – | – | – |
+| Small intestine (FMA7200) | 56 elements: the duodenum plus 55 chunks, FJ2574 to FJ2628 (see `docs/digestive-adaptation.md` section 1) | – | – | – | – |
 
 Findings:
 
@@ -78,5 +79,5 @@ Findings:
 6. **Re-author the digestive item.** Score it F3 in form, with a measured change from the source (the volume added by
    the caps), and F1 for the flow. Record the audit with the item.
 
-Owed by the user: confirm the share-alike output (section 2), and choose whether the small intestine (about 30 elements)
-is in scope or shown as a schematic coil.
+Decided by the user, 2026-11-23: share-alike output is accepted (section 2), and the small intestine is in scope, from the
+data, not as a schematic coil.
