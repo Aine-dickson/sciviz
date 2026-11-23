@@ -808,11 +808,13 @@ impl SceneRenderer {
             // Draw opaque mesh first so it establishes depth. Reference lines
             // follow with depth testing but without writing depth, allowing
             // visible grid/axes to appear over the surface only where nearer.
-            pass.set_pipeline(&self.mesh_pipeline);
+            // With no opaque triangles (every part see-through and nothing else showing) the index buffer is
+            // empty, and wgpu refuses a slice of an empty buffer: skip the draw, and the bindings with it.
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            pass.set_vertex_buffer(0, self.mesh_vertex_buffer.slice(..));
-            pass.set_index_buffer(self.mesh_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             if self.mesh_index_count > 0 {
+                pass.set_pipeline(&self.mesh_pipeline);
+                pass.set_vertex_buffer(0, self.mesh_vertex_buffer.slice(..));
+                pass.set_index_buffer(self.mesh_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.mesh_index_count, 0, 0..1);
             }
 

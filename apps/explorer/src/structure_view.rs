@@ -293,7 +293,7 @@ impl StructureScene {
         // An item document (`*.item.ron`) is compiled by its kits first (docs/item-document.md).
         let is_item = config.path.to_string_lossy().ends_with(".item.ron");
         let structure = if is_item {
-            svf_core::item::compile_str(&text)
+            svf_core::item::compile_str_with(&text, &resolver)
                 .map_err(|e| format!("invalid item '{}': {e}", config.path.display()))?
                 .structure
         } else {

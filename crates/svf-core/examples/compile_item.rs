@@ -12,7 +12,16 @@ fn main() {
         eprintln!("cannot read {input}: {e}");
         std::process::exit(1);
     });
-    match svf_core::item::compile_str(&text) {
+    // An item's files (a tract and its meshes) are looked up next to the item, by plain names.
+    let folder = std::path::Path::new(input).parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    let files = |name: &str| -> Result<Vec<u8>, String> {
+        let plain = std::path::Path::new(name).components().all(|c| matches!(c, std::path::Component::Normal(_)));
+        if !plain {
+            return Err("the file name must be a plain relative path".to_owned());
+        }
+        std::fs::read(folder.join(name)).map_err(|e| e.to_string())
+    };
+    match svf_core::item::compile_str_with(&text, &files) {
         Ok(item) => {
             std::fs::write(output, item.to_ron()).unwrap_or_else(|e| {
                 eprintln!("cannot write {output}: {e}");

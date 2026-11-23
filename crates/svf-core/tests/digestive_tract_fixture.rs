@@ -1,10 +1,10 @@
-//! The committed digestive tract fixture (`docs/digestive-adaptation.md`, B4): written by
+﻿//! The committed digestive tract fixture (`docs/digestive-adaptation.md`, B4): written by
 //! `examples/digestive_adapt.rs` from BodyParts3D, checked here without the dataset.
 
 use svf_core::{centreline::winding_number, structure_mesh::MeshContainer, tract::TractFile};
 
 fn load() -> (TractFile, MeshContainer) {
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/structures");
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/items");
     let tract = TractFile::from_ron(&std::fs::read_to_string(dir.join("digestive-bp3d.tract.ron")).unwrap()).unwrap();
     let bytes = std::fs::read(dir.join(&tract.mesh_file)).unwrap();
     (tract, MeshContainer::from_bytes(&bytes).unwrap())

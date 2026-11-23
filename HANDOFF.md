@@ -1,6 +1,6 @@
-# SVF handoff
+﻿# SVF handoff
 
-Last updated: 2026-11-23 (after C1 to C4 were merged and the C5 step 2 design was written). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
+Last updated: 2026-11-23 (after C5 B1 to B6 were built; the user's hand test of the digestive item is next). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
 (everything up to this date) and `docs/MILESTONES.md`. Design contracts live in `docs/<feature>.md`.
 
 ## Objective
@@ -35,9 +35,15 @@ with about 75% confidence that SVF produces valuable output across several subje
   - Step 1, the audit, is done: `docs/biology-dataset-audit.md`. The user decided that share-alike output is accepted and
     that the small intestine is in scope.
   - The **step 2 design is decided: `docs/digestive-adaptation.md`**. It covers the measurements, decisions D1 to D8, and
-    build steps B1 to B6 with acceptance checks.
-  - Work is on branch `c5-digestive-adaptation`. The gut OBJs are unpacked to `datasets/bodyparts3d/gut-obj/` (local
-    only).
+    build steps B1 to B6 with acceptance checks. **B1 to B6 are all built** (results at the end of that file).
+  - What exists: `obj_import`, `mesh_repair`, `centreline`, `tract`, the biology kit (`kits::biology`, design in
+    `docs/item-document.md` section 10), the tool `examples/digestive_adapt.rs`, the fixtures and the item
+    `fixtures/items/digestive.item.ron` (9 beats, 100 s). Fidelity: form F3, behaviour F1, appearance F1.
+  - The compiler now takes a file reader (`compile_str_with`), and the tract fixtures live in `fixtures/items/`.
+  - A renderer crash was found and fixed on the way: a frame with no opaque triangles (all parts see-through, no particles)
+    panicked in `encode_scene`.
+  - Work is on branch `c5-digestive-adaptation` (local, not pushed, no PR). The gut OBJs are unpacked to
+    `datasets/bodyparts3d/gut-obj/` (local only).
 - **C6 is prepared:** `docs/authoring-guide.md` is the page the user writes an item from.
 - **Nothing is merged without the user's explicit OK.** Never force-push. For stacked PRs that are squash-merged: retarget
   the next PR, then `git merge -s ours origin/main` into its head, after checking that main's tree equals the previous head.
@@ -75,20 +81,19 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **C5 build, on Sonnet:** steps B5 and B6 of `docs/digestive-adaptation.md` section 3, on `c5-digestive-adaptation`.
-   - B1 to B4 are done. The fixtures `fixtures/structures/digestive-bp3d.svfmesh` and `digestive-bp3d.tract.ron` are
-     committed: 14 path organs and the appendix, made with tool commit `0f0f854`. Results are after section 3 of the
-     design.
-   - B5's kit reads the tract file (`svf_core::tract::TractFile`), not the dataset. The `Flow` joins consecutive organs'
-     centrelines; their ends are within 5 mm (the fixture test checks this).
-   - The small-intestine paths run through the chunk joins (D4 as amended): all points are inside, but the largest
-     turn is 109°. Look at the flow there in B6's screenshots.
-   - Regenerating the fixtures needs `datasets/bodyparts3d/gut-obj/` (FJ2563 to FJ2628, unpacked from the zip).
-   - B2 found that after an exact weld **every gut element is already a closed single shell**. Nothing is capped, so the
-     outer tract ends use D2's farthest-vertices rule, and B3's closed test cases are the ones that matter. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
-   the B3 centreline checks fail in a way the fallback there does not cover, or if a measurement contradicts section 1.
-2. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
-   It can run at any time.
+1. **The user hand-tests the digestive item:**
+   `target\release\svf-explorer.exe --structure fixtures\items\digestive.item.ron --timeline story`. Look at:
+   - the food through the small intestine, where the path turns up to 109°;
+   - the pace (60 mm/s for every organ), caption wording and the labels;
+   - whether the food is easy enough to see through the see-through organs (waste in the descending colon is faint at full
+     size);
+   - rotating and zooming (the rectum lies behind the ileum coils in a front view).
+2. **Then:** if it is fine, open a PR for `c5-digestive-adaptation` (it contains B1 to B6, the renderer fix, the docs and
+   the evidence); merge only with the user's OK. Changes the user asks for in the item are Sonnet work.
+3. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
+   It can run at any time. `docs/authoring-guide.md` does not yet mention the biology kit's `Tract` and `Flow`; add them
+   after the hand test.
+4. Regenerating the fixtures needs `datasets/bodyparts3d/gut-obj/` (FJ2563 to FJ2628, unpacked from the zip).
 
 ## Verified
 
@@ -97,4 +102,10 @@ with about 75% confidence that SVF produces valuable output across several subje
 - 2026-11-23: the user hand-tested the three items live ("works"); only labels glitched. Fixed in `2594e48`, user confirmed labels track:
   `SceneRenderer::set_camera` now takes the surface aspect, so views and timeline cameras (fitted at 1280:800) no longer
   draw the scene at a different aspect from the label overlay after a resize. Workspace tests: 670 passed, 0 failed.
-- Screenshots of each item, looked at by Claude, are in `docs/evidence/`. None have been judged live by the user.
+- 2026-11-23, `c5-digestive-adaptation`: `cargo test --workspace --release --no-fail-fast` passes, 706 tests in 23 suites
+  (including `digestive_item` 8 and `digestive_tract_fixture` 4). The biology
+  kit's rule tests were checked by breaking the rule (adjacency, highlight, organ-to-organ timing): each break fails them.
+- The renderer fix for an empty opaque buffer cannot be unit-tested without a GPU. It is checked by the stills at the
+  start and end of the digestive item (no food, nothing opaque), which crashed before and now write images.
+- Screenshots of each item, looked at by Claude, are in `docs/evidence/` (`c5-digestive/` for the digestive item). None have
+  been judged live by the user.

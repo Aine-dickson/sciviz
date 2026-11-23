@@ -1,8 +1,8 @@
-//! Adapt the BodyParts3D digestive tract (`docs/digestive-adaptation.md`, step B4).
+﻿//! Adapt the BodyParts3D digestive tract (`docs/digestive-adaptation.md`, step B4).
 //!
 //! Usage: `cargo run --release -p svf-core --example digestive_adapt -- [<gut-obj dir>] [<out dir>]`
 //! Defaults: `datasets/bodyparts3d/gut-obj` (FJ2563.obj to FJ2628.obj unpacked from `partof_BP3D_4.0_obj_99.zip`) and
-//! `fixtures/structures`. Writes `digestive-bp3d.svfmesh` and `digestive-bp3d.tract.ron` and prints the report.
+//! `fixtures/items`. Writes `digestive-bp3d.svfmesh` and `digestive-bp3d.tract.ron` and prints the report.
 //! Stops, naming the element, on any check that fails.
 
 use std::{collections::HashMap, fs, path::Path, process};
@@ -215,7 +215,7 @@ fn round(p: P3) -> P3 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let dir = Path::new(args.get(1).map_or("datasets/bodyparts3d/gut-obj", String::as_str)).to_path_buf();
-    let out_dir = Path::new(args.get(2).map_or("fixtures/structures", String::as_str)).to_path_buf();
+    let out_dir = Path::new(args.get(2).map_or("fixtures/items", String::as_str)).to_path_buf();
     if !dir.exists() {
         fail(format!("{} not found: unpack FJ2563.obj to FJ2628.obj from partof_BP3D_4.0_obj_99.zip there", dir.display()));
     }

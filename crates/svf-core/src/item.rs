@@ -6,12 +6,14 @@ use std::{collections::BTreeMap, error::Error, fmt};
 
 use serde::Deserialize;
 
+use crate::kits::biology::{BiologyKit, BiologyObject};
 use crate::kits::chemistry::{ChemistryKit, ChemistryObject, CrystalKind};
 use crate::kits::circuit::{CellKind, CircuitKit, CircuitObject, CircuitVerb, LampKind, SwitchState};
 use crate::structure::{PartDocument, Structure, StructureDocument, StructureError};
 use crate::structure_animation::{ActionDocument, BeatDocument, Ease, SceneDocument, TimelineDocument};
 use crate::structure_labels::LabelSide;
 use crate::structure_lesson::ViewCamera;
+use crate::structure_mesh::MeshContainer;
 
 /// Caption pace (convention rule 6).
 pub const WORDS_PER_SECOND: f64 = 2.5;
@@ -86,6 +88,8 @@ pub enum Object {
         #[serde(default = "default_edge")]
         edge: usize,
     },
+    /// Biology kit: the organs of a tract, read from a tract file next to the item (its organs are the names).
+    Tract { id: String, file: String },
 }
 
 fn default_edge() -> usize {
@@ -134,6 +138,8 @@ pub enum Verb {
     OpenUp(String),
     /// Chemistry kit: water pulls `ions` corner ions off a crystal.
     Dissolve { crystal: String, ions: usize },
+    /// Biology kit: `food` ("food", "chyme" or "waste") passes through the organs in `along`, each next to the last.
+    Flow { food: String, along: Vec<String> },
 }
 
 /// What the compiler needs from a kit (`docs/item-document.md` section 2).
@@ -170,6 +176,18 @@ impl Kit for ChemistryKit {
     }
     fn consequences(&self, end: f64) -> Result<Vec<Timed>, ItemError> {
         ChemistryKit::consequences(self, end)
+    }
+}
+
+impl Kit for BiologyKit {
+    fn verb_seconds(&self, verb: &Verb) -> f64 {
+        BiologyKit::verb_seconds(self, verb)
+    }
+    fn apply(&mut self, verb: &Verb, at: f64) -> Result<Vec<Timed>, ItemError> {
+        BiologyKit::apply(self, verb, at)
+    }
+    fn consequences(&self, end: f64) -> Result<Vec<Timed>, ItemError> {
+        BiologyKit::consequences(self, end)
     }
 }
 
@@ -228,6 +246,8 @@ pub struct KitBuild {
     pub notes: Vec<String>,
     pub camera: Option<ViewCamera>,
     pub units: &'static str,
+    /// Mesh containers the parts' `Mesh` geometry names, as read by the kit.
+    pub meshes: Vec<(String, MeshContainer)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -339,10 +359,23 @@ impl CompiledItem {
     }
 }
 
-/// Parse and compile an item document.
+/// Reads the files an item names (a tract file and its meshes): a plain name in, bytes out. This crate does no file
+/// IO itself; the host decides where names are looked up.
+pub type FileReader<'a> = &'a dyn Fn(&str) -> Result<Vec<u8>, String>;
+
+fn no_files(name: &str) -> Result<Vec<u8>, String> {
+    Err(format!("'{name}' cannot be read here: use compile_str_with to give the item its files"))
+}
+
+/// Parse and compile an item document that needs no files.
 pub fn compile_str(text: &str) -> Result<CompiledItem, ItemError> {
+    compile_str_with(text, &no_files)
+}
+
+/// Parse and compile an item document, reading the files its kit names through `files`.
+pub fn compile_str_with(text: &str, files: FileReader<'_>) -> Result<CompiledItem, ItemError> {
     let item: ItemDocument = ron::from_str(text).map_err(|e| ItemError::Parse(e.to_string()))?;
-    compile(&item)
+    compile_with(&item, files)
 }
 
 fn round_up_half(seconds: f64) -> f64 {
@@ -394,8 +427,13 @@ fn timed(at: f64, action: ActionDocument) -> Timed {
     Timed { at, action }
 }
 
-/// Compile an item document to a structure.
+/// Compile an item document that needs no files to a structure.
 pub fn compile(item: &ItemDocument) -> Result<CompiledItem, ItemError> {
+    compile_with(item, &no_files)
+}
+
+/// Compile an item document to a structure, reading the files its kit names through `files`.
+pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<CompiledItem, ItemError> {
     let invalid = |s: String| ItemError::Invalid(s);
     if !is_valid_id(&item.id) {
         return Err(invalid(format!("the item id '{}' must be lowercase letters, digits and hyphens", item.id)));
@@ -410,6 +448,7 @@ pub fn compile(item: &ItemDocument) -> Result<CompiledItem, ItemError> {
     // Objects go to their kit. An item uses one kit: kits differ in units and layout.
     let mut circuit_objects = Vec::new();
     let mut chemistry_objects = Vec::new();
+    let mut biology_objects = Vec::new();
     for object in &item.objects {
         match object {
             Object::Cell { id, kind } => circuit_objects.push(CircuitObject::Cell { id: id.clone(), kind: *kind }),
@@ -422,6 +461,7 @@ pub fn compile(item: &ItemDocument) -> Result<CompiledItem, ItemError> {
             Object::Crystal { id, kind, edge } => {
                 chemistry_objects.push(ChemistryObject::Crystal { id: id.clone(), kind: *kind, edge: *edge });
             }
+            Object::Tract { id, file } => biology_objects.push(BiologyObject::Tract { id: id.clone(), file: file.clone() }),
         }
     }
     for id in item.objects.iter().filter_map(|o| match o {
@@ -432,18 +472,23 @@ pub fn compile(item: &ItemDocument) -> Result<CompiledItem, ItemError> {
             return Err(invalid(format!("the object id '{id}' must be lowercase letters, digits and hyphens, and not the item's id")));
         }
     }
-    let (mut kit, build): (Box<dyn Kit>, KitBuild) = match (circuit_objects.is_empty(), chemistry_objects.is_empty()) {
-        (false, true) => {
-            let (k, b) = CircuitKit::build(&circuit_objects, &item.id)?;
-            (Box::new(k), b)
-        }
-        (true, false) => {
-            let (k, b) = ChemistryKit::build(&chemistry_objects, &item.id)?;
-            (Box::new(k), b)
-        }
-        (true, true) => return Err(invalid("an item needs at least one object".to_owned())),
-        (false, false) => return Err(invalid("an item uses one kit: circuit and chemistry objects cannot be mixed".to_owned())),
-    };
+    let (mut kit, build): (Box<dyn Kit>, KitBuild) =
+        match (circuit_objects.is_empty(), chemistry_objects.is_empty(), biology_objects.is_empty()) {
+            (false, true, true) => {
+                let (k, b) = CircuitKit::build(&circuit_objects, &item.id)?;
+                (Box::new(k), b)
+            }
+            (true, false, true) => {
+                let (k, b) = ChemistryKit::build(&chemistry_objects, &item.id)?;
+                (Box::new(k), b)
+            }
+            (true, true, false) => {
+                let (k, b) = BiologyKit::build(&biology_objects, &item.id, files)?;
+                (Box::new(k), b)
+            }
+            (true, true, true) => return Err(invalid("an item needs at least one object".to_owned())),
+            _ => return Err(invalid("an item uses one kit: circuit, chemistry and biology objects cannot be mixed".to_owned())),
+        };
 
     let mut parts = vec![PartDocument {
         id: item.id.clone(),
@@ -576,7 +621,8 @@ pub fn compile(item: &ItemDocument) -> Result<CompiledItem, ItemError> {
         }],
         provenance: None,
     };
-    let structure = Structure::from_document(document.clone()).map_err(ItemError::Structure)?;
+    let meshes = build.meshes.into_iter().collect();
+    let structure = Structure::from_document_with(document.clone(), meshes).map_err(ItemError::Structure)?;
     let fidelity = build.fidelity;
     Ok(CompiledItem { document, structure, names, fidelity, notes })
 }
@@ -588,6 +634,7 @@ impl Verb {
         match self {
             Self::Close(id) | Self::Open(id) | Self::React(id) | Self::OpenUp(id) => id,
             Self::Dissolve { crystal, .. } => crystal,
+            Self::Flow { food, .. } => food,
         }
     }
 

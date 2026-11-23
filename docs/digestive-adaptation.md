@@ -1,4 +1,4 @@
-# Digestive tract from BodyParts3D: adaptation design (C5 step 2)
+﻿# Digestive tract from BodyParts3D: adaptation design (C5 step 2)
 
 Date: 2026-11-23. Status: **design decided; build not started.** It follows `docs/biology-dataset-audit.md` (step 1) and
 replaces that file's section 4 plan where the two differ. The user decided on 2026-11-23 that share-alike output is accepted
@@ -90,8 +90,8 @@ reproduced by the tool in step B2.
   descending colon lies to the patient's left of the ascending colon (164 mm). The transform goes into
   `Provenance.frame_transform`.
 - **D7. The repo carries derived files only.**
-  - The tool reads `datasets/bodyparts3d/` (local and gitignored) and writes `fixtures/structures/digestive-bp3d.svfmesh`
-    (CC BY-SA, 0.60 MB) plus `fixtures/structures/digestive-bp3d.tract.ron` (a `svf_core::tract::TractFile`).
+  - The tool reads `datasets/bodyparts3d/` (local and gitignored) and writes `fixtures/items/digestive-bp3d.svfmesh`
+    (CC BY-SA, 0.60 MB) plus `fixtures/items/digestive-bp3d.tract.ron` (a `svf_core::tract::TractFile`).
   - The centrelines file holds the points and, per organ, the order, the gaps and the source IDs.
   - Item compilation never needs the dataset, so a fresh checkout builds and tests without it.
   - Attribution follows the audit's section 2.
@@ -136,7 +136,8 @@ reproduced by the tool in step B2.
   - Check: the report's order and gaps match section 1. The written container passes `structure_mesh` validation. Rerunning
     gives byte-identical output.
 - **B5. Biology kit, `svf_core::kits::biology`:**
-  - `Organ(id, body)` takes geometry from the container;
+  - `Tract(id, file)` takes every organ's geometry from the container (amended in B5: one object for the whole tract,
+    not an `Organ` per organ, since the organs come from the tract file and their order is part of it);
   - `Flow(food, along: [organ ids])` follows the stored centrelines in order and fails, naming the organ, if a pair is not
     adjacent in the stored chain.
   - Check: kit tests plus a compiled-item test, as for the circuit and chemistry kits.
@@ -185,6 +186,30 @@ On the real data:
 - `tests/digestive_tract_fixture.rs` checks the committed files without the dataset: the path, closed bodies, joins and
   gaps, volumes, points inside, and ends that meet.
 
-B3 is the only step with real numerical risk. If the cotangent field misbehaves on the coarse chunks (a level set that
-breaks into several rings at one value), use uniform weights for that chunk. The report must name every chunk where this
-happens.
+**B5 and B6 results (2026-11-23, `kits::biology`, `fixtures/items/digestive.item.ron`):**
+
+- The kit's design, tests and limits are in `docs/item-document.md` section 10. The fixtures moved to `fixtures/items/`,
+  beside the item, because an item's files are looked up next to it.
+- The compiler gained `compile_str_with` / `compile_with`, which take a file reader. The Explorer passes its own, so
+  the item opens directly.
+- **A renderer crash found and fixed.** `encode_scene` took a slice of the opaque index buffer even when it was empty.
+  The digestive item is the first with every part see-through, so at the start and end (no food moving) nothing was
+  opaque and wgpu panicked: in screenshots, and in the window on its first frame. The draw is now skipped when the
+  buffer is empty. A GPU is needed to test it, so it is checked by taking the stills at those moments (exit 0, images
+  written); the tests cannot run it.
+- Food: 6 mm particles with 2.5 mm lateral spread, bright colours (organs at 0.35 opacity) to read against the organs.
+  The first sizes, 2.5 mm and 4.5 mm particles, were hard to see in the stills.
+- The group labels are anchored on the middle of the middle jejunum and the ascending colon, because the default anchor
+  put "Large intestine" on the small-intestine coils.
+- The item: 9 beats, 100 s, 45 lines. Evidence: `docs/evidence/c5-digestive/` (eleven stills: ten along the story and a
+  close-up of the descending colon with waste), each looked at by Claude in its final build, except the stomach and the
+  full-size rectum, which were seen in the build before the last colour change (waste) or particle size.
+- Visibility limit: where food sits behind several see-through organs (the waste in the descending colon, behind the ileum
+  coils) the particles are faint at full size. A close-up shows them (`rectum-close.png`).
+- Fidelity as scored: form F3, behaviour F1, appearance F1, for each of the 15 organ parts. Added to
+  `docs/item-output-bar.md`.
+- **Not yet done: the user's hand test** (look at the flow through the small intestine, where the path turns up to 109°,
+  and at the pace, the captions and the labels).
+
+B3 was the only step with real numerical risk. If the cotangent field had misbehaved on the coarse chunks, the plan was to
+use uniform weights; it did not, on the single-element organs.
