@@ -17,6 +17,7 @@ pub mod isosurface_field_transfer;
 pub mod item;
 pub mod kits;
 pub mod mesh_simplify;
+pub mod obj_import;
 pub mod ray;
 pub mod region_surface;
 pub mod sampling;

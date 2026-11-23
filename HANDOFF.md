@@ -75,8 +75,9 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **C5 build, on Sonnet:** steps B1 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
-   `c5-digestive-adaptation`. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
+1. **C5 build, on Sonnet:** steps B2 to B6 of `docs/digestive-adaptation.md` section 3, in order, on
+   `c5-digestive-adaptation`. B1 (`svf_core::obj_import`) is done. Its reader keeps the OBJ's `#` header;
+   `header_value("Volume(cm3)")` gives the source's own volume, which B2 can check against. Each step has its acceptance check; commit per step. Escalate to Opus ("needs Opus") only if
    the B3 centreline checks fail in a way the fallback there does not cover, or if a measurement contradicts section 1.
 2. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
    It can run at any time.
