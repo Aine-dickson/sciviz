@@ -13,11 +13,10 @@ reproduced by the tool in step B2.
   (FJ2606) has gaps under 1 mm at every join. The large intestine chain is caecum (FJ2599), ascending colon (FJ2566),
   transverse colon (FJ2572), descending colon (FJ2567), rectum (FJ2571). The caecum to ascending colon gap is under 3 mm;
   the others are under 1 mm.
-- **The stomach has no openings.** Its four boundary loops are all holes of 21 mm perimeter or less. Its cardia and pylorus
-  are not marked in the mesh. So **open end loops cannot be used to find where an organ begins and ends.** The plan in the
-  audit's section 4.4 assumed they could.
-- **The end loops are coarse and far from flat.** For example, the oesophagus's top loop has 6 vertices, a 172 mm perimeter,
-  and points up to 42 mm off its plane. Slicing with planes, starting from such a loop, would be fragile.
+- **Every element is closed. No organ is open at its ends** (found in step B2). The loops and pieces first measured were
+  seams of duplicated vertices; after an exact weld, all 63 elements are single closed shells (V = F/2 + 2). The cardia,
+  pylorus and the tube ends are not marked in the mesh. So **open end loops cannot be used to find where an organ begins
+  and ends**, as the audit's section 4.4 assumed, and plane slicing has no starting ring.
 - **The small intestine is 55 chunks, not about 30.** It is the duodenum, 23 jejunum chunks (FJ2606 to FJ2628) and 32 ileum
   chunks (FJ2574 to FJ2605). Each chunk is a lumpy piece of about 150 to 450 faces and 25 to 80 mm across. The chunks are
   packed against neighbouring loops of the coil, so contact alone does not give their order.
@@ -35,27 +34,30 @@ reproduced by the tool in step B2.
 
 ## 2. Decisions
 
-- **D1. Bodies are solid organs: every boundary loop is capped.** The surfaces are outer walls only, since the source has
-  no inner wall, so the lumen is not modelled, as for the heart's vessels. The flow is drawn on the centreline inside the
-  body, and the item shows it with the existing opacity or a section.
-  - Cap: a fan from the loop's centroid. It is correct for any loop the mesh has, including non-flat ones, and it keeps
-    the body a 2-manifold.
-  - Fragment components (under 2% of the element's faces) are dropped.
-  - The tool records the faces dropped and the volume the caps add, per body. This is the "measured change from the
-    source".
+- **D1. Bodies are solid organs, as the source models them.** The source holds closed outer surfaces, with no inner
+  wall, so the lumen is not modelled, as for the heart's vessels. The flow is drawn on the centreline inside the body, and
+  the item shows it with the existing opacity or a section.
+  - `mesh_repair::close` welds exact duplicates and checks closed and outward. Capping (a fan from the centroid) and the
+    fragment rule (under 2% of faces) stay as a safety net; on this data they do nothing.
+  - The tool records, per body, the welded vertices, the caps (0), the dropped pieces (none), and the closed volume
+    against the file's stated volume. This is the "measured change from the source": a weld only, with no position
+    moved.
+  - Correction: the earlier "volume the caps add" is not well defined for an open surface, because that volume depends
+    on where the origin is. The measure is the cap area instead (`Capped::cap_share`).
 - **D2. An organ's two ends are its contact patches with the organs before and after it.** A patch is the vertices within
   (least distance + 1.5 mm) of the neighbour.
-  - The tract has two outer ends, the oesophagus top and the rectum bottom. There, the end is the boundary loop farthest
-    from the other end.
-  - This works the same way for tubes, for the closed stomach, and for chunks.
+  - The tract has two outer ends, the oesophagus top and the rectum bottom, with no neighbour there. There, the end is
+    the vertices whose distance from the inner patch's centroid is at least 95% of the greatest such distance.
+  - This works the same way for tubes, for the stomach, and for chunks.
 - **D3. Centrelines come from a harmonic field, not plane slicing.**
   - Solve Laplace's equation on the surface: u = 0 on the entry patch and u = 1 on the exit patch. Use cotangent weights
-    with negatives clamped to a small positive value, and solve by conjugate gradient. Holes are natural boundaries.
+    with negatives clamped to a small positive value, and solve by conjugate gradient. The surface is closed, so the two
+    patches are its only boundary conditions.
   - Take N level sets of u (each a ring around the tube) and use each ring's length-weighted centroid as a point.
   - Then smooth lightly and resample at even arc length.
   - This needs no step size, does not cut neighbouring coil loops at tight bends (a plane would), and handles the bag-shaped
     stomach.
-  - Solve on the cleaned mesh before capping, so the cap fans do not bend the field.
+  - Solve on the welded mesh. Since nothing is capped on this data, no cap fan can bend the field.
 - **D4. Small-intestine order: the source's sections, then the least-gap chain inside each** (section 1). The tool computes
   it, records it with its gaps, and checks it against the FJ numbering. Each chunk gets its own centreline (D2, D3), and
   the centrelines are joined end to end.
@@ -103,7 +105,9 @@ reproduced by the tool in step B2.
   - level-set rings;
   - centroids, smoothing and resampling;
   - contact patches between two meshes.
-  - Checks:
+  - Checks. The real organs are closed, so the closed cases are the ones that matter:
+    - **closed quarter-torus tube** (the open one with its two ends closed), with patches at the ends: the same
+      tolerances as the open one, away from the end caps;
     - **open quarter-torus tube** (core radius R = 10, tube radius r = 2): every point within 0.1·r of the core circle;
       ends within 0.2·r of the analytic end centres;
     - **closed capsule** with patches at its poles: points within 0.1·r of the axis;

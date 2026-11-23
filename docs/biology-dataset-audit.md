@@ -52,8 +52,13 @@ FMA concept IDs map to mesh elements (FJ files) through `partof_element_parts.tx
 
 Findings:
 
-- **No mesh is closed.** The tube organs are open at their ends, and some have small holes.
-- **Several organs come in pieces.**
+- **Correction (2026-11-23, step B2):** the open edges and the extra components above were measured without merging
+  vertices at the same position. The OBJ files repeat a vertex where shading normals split, which looks like a seam.
+  After an exact weld, **all 63 elements used are closed, single shells** with no holes. `mesh_repair` shows this with
+  zero caps and zero dropped pieces.
+  - The original claims "No mesh is closed" and "Several organs come in pieces" were wrong.
+  - Our closed volumes are 0.6–8% above each file's stated `Volume(cm3)`: the stomach is +0.65%, the small chunks differ
+    most. A guess, not verified: the stated volumes come from the unreduced meshes.
 - The coordinates are a standing body in mm, with z up (z from about 760 to 1390).
 - The heavy reduction makes the shapes faceted. Smooth shading (C2) hides much of this.
 
