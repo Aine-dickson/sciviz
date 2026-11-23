@@ -9,7 +9,8 @@ Copy one of these files and change it:
 
 - `fixtures/items/simple-circuit.item.ron`: physics (a cell, a switch, a lamp);
 - `fixtures/items/water-reaction.item.ron`: a chemical reaction;
-- `fixtures/items/salt-dissolving.item.ron`: a crystal dissolving.
+- `fixtures/items/salt-dissolving.item.ron`: a crystal dissolving;
+- `fixtures/items/digestive.item.ron`: food passing through the digestive tract.
 
 Save your file in `fixtures/items/`, with a name ending in `.item.ron`.
 
@@ -45,7 +46,12 @@ You never write a position, a size or a time. The kit places everything, and the
   NH3. The equation must balance.
 - `Crystal(id: "salt")`: a salt (sodium chloride) crystal.
 
-An item uses either circuit objects or chemistry objects, not both.
+**Biology.**
+
+- `Tract(id: "digestive-tract", file: "digestive-bp3d.tract.ron")`: the organs from the mouth end of the oesophagus to the
+  rectum, as real shapes from one adult male. The file sits next to your item in `fixtures/items/`. Copy the line as it is.
+
+An item uses one kind of object: circuit, chemistry or biology, not a mixture.
 
 ## 4. The story
 
@@ -69,8 +75,13 @@ Only `say` is needed. The beat lasts as long as the caption takes to read (about
 | `React("reaction")` | a reaction |
 | `OpenUp("salt")` | a crystal: draws the ions smaller and shows the grid |
 | `Dissolve(crystal: "salt", ions: 1)` | a crystal, after `OpenUp` |
+| `Flow(food: "food", along: ["oesophagus", "stomach"])` | the tract. The food passes through the organs in order, lighting each as it enters. |
 
-You cannot light a lamp or move an atom yourself. The kit does that, so it is always right.
+`Flow` rules: `food` is `"food"`, `"chyme"` or `"waste"` (they differ in colour, and the key says which). The organs in
+`along` must follow one another on the tract. If you skip one, go backwards or name the appendix, the error says which pair
+is wrong and which organ comes next.
+
+You cannot light a lamp, move an atom or place a particle yourself. The kit does that, so it is always right.
 
 ## 5. Names you can point at and label
 
@@ -82,6 +93,8 @@ You cannot light a lamp or move an atom yourself. The kit does that, so it is al
 | The loop | `wire`, `wire.1`, `wire.2`, … |
 | Reaction `reaction` | `reaction.h2-1`, `reaction.o2-1`, … (the starting molecules); `reaction.h2o-1`, … (the new ones) |
 | Crystal `salt` | `salt`, `salt.sodium`, `salt.chloride`, `salt.lines`, `salt.water`, `salt.a-sodium-ion`, `salt.corner-1` … `salt.corner-8` |
+
+| Tract `digestive-tract` | the organs, in order: `oesophagus`, `stomach`, `duodenum`, `proximal-jejunum`, `middle-jejunum`, `distal-jejunum`, `proximal-ileum`, `middle-ileum`, `distal-ileum`, `caecum`, `ascending-colon`, `transverse-colon`, `descending-colon`, `rectum`; `appendix` (beside the path); and the groups `small-intestine`, `large-intestine` and `digestive-tract` |
 
 If you misspell a name, the error lists every name the item has.
 

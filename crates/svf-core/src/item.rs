@@ -374,6 +374,8 @@ pub fn compile_str(text: &str) -> Result<CompiledItem, ItemError> {
 
 /// Parse and compile an item document, reading the files its kit names through `files`.
 pub fn compile_str_with(text: &str, files: FileReader<'_>) -> Result<CompiledItem, ItemError> {
+    // Some Windows tools start a UTF-8 file with an invisible byte-order mark; it is not part of the document.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let item: ItemDocument = ron::from_str(text).map_err(|e| ItemError::Parse(e.to_string()))?;
     compile_with(&item, files)
 }

@@ -91,8 +91,9 @@ with about 75% confidence that SVF produces valuable output across several subje
 2. **Then:** if it is fine, open a PR for `c5-digestive-adaptation` (it contains B1 to B6, the renderer fix, the docs and
    the evidence); merge only with the user's OK. Changes the user asks for in the item are Sonnet work.
 3. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
-   It can run at any time. `docs/authoring-guide.md` does not yet mention the biology kit's `Tract` and `Flow`; add them
-   after the hand test.
+   It can run at any time. The guide now covers the biology kit (`Tract`, `Flow`, the organ names); its example was
+   compiled to check it. An item file with a byte-order mark (PowerShell's `Set-Content -Encoding utf8` writes one) now
+   compiles; before, the error was an unhelpful "1:1: Expected opening `(`".
 4. Regenerating the fixtures needs `datasets/bodyparts3d/gut-obj/` (FJ2563 to FJ2628, unpacked from the zip).
 
 ## Verified

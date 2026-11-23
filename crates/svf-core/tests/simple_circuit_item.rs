@@ -220,6 +220,14 @@ fn every_drawn_frame_is_a_closed_mesh() {
     }
 }
 
+#[test]
+fn a_leading_byte_order_mark_is_ignored() {
+    // Windows PowerShell and some editors write one; without this the error was "1:1: Expected opening `(`".
+    let plain = compile();
+    let marked = compile_str(&format!("\u{feff}{ITEM}")).expect("a file with a byte-order mark compiles");
+    assert_eq!(marked.to_ron(), plain.to_ron());
+}
+
 fn two_switches(story: &str) -> Result<CompiledItem, ItemError> {
     compile_str(&format!(
         "Item(id: \"two-switches\", title: \"Two switches\", subject: Physics, idea: \"Both must be closed.\", reference: \"r\",
