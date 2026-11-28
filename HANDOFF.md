@@ -85,16 +85,16 @@ with about 75% confidence that SVF produces valuable output across several subje
   - **C7 step 2, the design, is written: `docs/circulation-adaptation.md`** (branch `c7-circulation-audit`, local, no
     PR). Decisions D1 to D8, build steps B1 to B6. Key findings: a single similarity fit of the HRA lungs fails (up to
     31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
-    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **Next action: B1, `glb_import`.** It
-    needs the user's call on adding `serde_json` to `svf-core` (recommended). B2, the fit, is the risky step and gates
-    the item (its fallback is in D2).
+    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1 is done:** no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA
+    file to OBJs that the existing `obj_import` reads (the user pointed this out). **Next action: B2**, the fit in
+    `examples/circulation_adapt.rs`. It is the risky step and gates the item (its fallback is in D2).
   - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md`.
     - BodyParts3D is the backbone. Every join on both loops is within 2.5 mm, and the chamber cavities are closed.
     - BodyParts3D has no lung surface, so the lung lobes come from HRA lung v1.4 (CC BY 4.0), fitted into the
       BodyParts3D frame.
     - `Tract`/`Flow` lack cycles, forks and exchange (section 5 of the audit).
   - Next is the step 2 design, `docs/circulation-adaptation.md` (Opus). It starts by measuring the HRA-to-BodyParts3D
-    bronchus fit. The HRA GLB is in `datasets/hra/lung-male-v1.4/` (local only). SVF has no GLB reader yet.
+    bronchus fit. The HRA GLB and its OBJs are in `datasets/hra/lung-male-v1.4/` (local only).
 - Point 0 below is done: the label fix is committed (`b78b66a`). The C5 PR is still not opened; the branch is not pushed.
 
 0. 2026-11-28: the user hand-tested the digestive item; the only complaint was label tips that looked to sit on

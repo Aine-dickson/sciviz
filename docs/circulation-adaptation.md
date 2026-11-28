@@ -31,10 +31,13 @@ reproduces the numbers that matter and asserts them.
 - **HRA lobes are closed per lobe, and the lobes share fissure edges.** A lobe such as the right upper lobe is 2,542
   triangles with no open edge; the left lower lobe has 4. Whole lungs have 2,000 or more edges shared by more than two
   triangles at the fissures, so **lobes are the bodies**, not whole lungs.
-- **The HRA file is GLB 2.0 in metres, Y up, 58 primitives:** 23 bronchopulmonary segments, 6 hilum pieces, and the
-  bronchial tree with cartilage rings (386 and 355 tiny components in the "tertiary cartilage" pieces). A reader needs
-  node transforms and names.
-- **`serde_json` is not in the workspace.** B1 either adds it to `svf-core` or writes a small JSON reader. See section 4.
+- **The HRA file is GLB 2.0 in metres, Y up, 58 primitives, 224,765 triangles:** 23 bronchopulmonary segments, 6 hilum
+  pieces, and the bronchial tree with cartilage rings (386 and 355 tiny components in the "tertiary cartilage" pieces).
+- **No new reader is needed.** SVF reads OBJ already (`obj_import`). The repo keeps only derived files, so the GLB is
+  converted once, outside the Rust code, as the gut OBJs were unpacked. `tools/dataset-audits/hra-lung/glb_to_obj.py`
+  (standard-library Python, like the other tools there) writes one OBJ per primitive in mm, with the node path and
+  licence in the header lines that `ObjMesh::header_value` reads. Its output matches the independent measurement: 58
+  meshes, 224,765 triangles.
 - **BP3D's concepts for branching vessels pull in whole subtrees**: the brachiocephalic artery concept is 93 elements
   reaching 802 mm, and each common iliac artery 18 elements reaching 1,093 mm, down the leg. Trunk elements are chosen by
   name (D5).
@@ -125,12 +128,10 @@ reproduces the numbers that matter and asserts them.
 
 ## 3. Build steps (Sonnet), each with its acceptance check
 
-- **B1. `svf_core::glb_import`:** GLB 2.0 JSON and BIN chunks, positions, indices, node transforms and names. Errors name
-  the node.
-  - Check: a tiny GLB built inside the test gives its triangles. The HRA file gives 58 primitives and the segment names in
-    section 1.
-  - Decision needed: add `serde_json` to `svf-core`, or write a small JSON reader. **Recommended:** add `serde_json`;
-    it is a one-line dependency, and a hand-written JSON reader is more code to get wrong. This is the user's call.
+- **B1. `tools/dataset-audits/hra-lung/glb_to_obj.py`: done 2026-11-28.** It replaces the planned `glb_import` module and
+  the `serde_json` question: the existing `obj_import` and `mesh_repair` do the rest.
+  - Check, passed: 58 meshes and 224,765 triangles, equal to the separate measurement. The OBJs are in
+    `datasets/hra/lung-male-v1.4/obj/` (local only), with `index.tsv` listing each file's triangles and node path.
 - **B2. The fit, in `crates/svf-core/examples/circulation_adapt.rs` (the risky step).**
   - Needs an exact inside test at grid scale. `centreline::winding_number` (`centreline.rs:362`) costs one pass over
     every triangle per query, too slow for tens of thousands of points. So the tool fills a 2 mm grid by ray parity,
@@ -157,7 +158,6 @@ fallback in D2 and record that.
 
 ## 4. Open points
 
-- **`serde_json`:** the user's call (B1).
 - **The diaphragm:** a rigid down-move is the cheapest honest model. A real flattening needs a mesh deformation that
   does not exist in the engine, so it is not planned.
 - **The left lung's scale and turn** are constrained by D2, not measured. The tool must report them with the fit, and the

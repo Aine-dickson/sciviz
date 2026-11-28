@@ -133,4 +133,4 @@ belongs to the step 2 design.
 
 ## 7. Next
 
-The step 2 design is written: `docs/circulation-adaptation.md`. Its first build step is B1 (`glb_import`).
+The step 2 design is written: `docs/circulation-adaptation.md`. B1, the GLB-to-OBJ conversion, is done; B2 (the fit) is next.
