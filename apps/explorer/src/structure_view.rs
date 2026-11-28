@@ -15,7 +15,7 @@ use svf_core::{
     structure_labels::{KeyEntry, PartLabel},
     structure_section::{section_geometry, SectionPlane},
 };
-use svf_render::overlay::ScreenLabel;
+use svf_render::overlay::{LabelCover, ScreenLabel};
 
 use crate::{
     camera_setup::{apply_camera_setup, CameraSetup},
@@ -593,7 +593,7 @@ impl StructureScene {
     /// timeline the pose decides; otherwise the current named view does.
     /// A label is left out when its part is hidden or nearly faded, has nothing
     /// drawn, projects behind the camera, or its anchor is hidden behind another
-    /// opaque part (one ray test; a translucent part in front does not hide it).
+    /// part that is drawn (one ray test; a see-through part in front hides it too, so the tip never looks as if it sits on the foreground).
     pub fn overlay_items(&self, camera: &Camera3, size: [u32; 2]) -> (Option<String>, Vec<KeyEntry>, Vec<ScreenLabel>) {
         let pose = self.pose();
         let (labels, key): (Vec<PartLabel>, Vec<KeyEntry>) = match (&pose, self.view) {
@@ -634,21 +634,44 @@ impl StructureScene {
             }
             let Some(anchor) = self.structure.label_anchor(&self.unposed, &label, pose_ref) else { continue };
             let Some(pixel) = camera.project_to_viewport(anchor, size[0], size[1]) else { continue };
+            let mut cover = None;
             if let Ok(ray) = camera.ray_from_viewport(pixel[0], pixel[1], size[0], size[1]) {
                 let to_anchor = WorldPoint3::new(anchor[0], anchor[1], anchor[2]).to_vector() - ray.origin().to_vector();
                 let anchor_distance = to_anchor.dot(ray.direction().to_vector());
                 if let Some(hit) = intersect_mesh(&ray, self.geometry.mesh()) {
                     let blocker = self.geometry.part_of_triangle(hit.triangle_index());
-                    let hidden = hit.distance() < anchor_distance * (1.0 - LABEL_OCCLUSION_TOLERANCE)
-                        && blocker.is_some_and(|b| !within(b, label.part) && opacity(b) >= 0.99);
-                    if hidden {
+                    let covered = hit.distance() < anchor_distance * (1.0 - LABEL_OCCLUSION_TOLERANCE)
+                        && blocker.is_some_and(|b| !within(b, label.part));
+                    if covered && blocker.is_some_and(|b| opacity(b) >= 0.99) {
                         continue;
+                    }
+                    // A see-through part in front: the label stays, and its leader is dotted where it
+                    // runs in front of the labelled part (`leader_runs_in_front`).
+                    if covered && blocker.is_some_and(|b| opacity(b) >= LABEL_MIN_OPACITY) {
+                        cover = Some(LabelCover { tag: label.part, depth: to_anchor.dot(to_anchor).sqrt() });
                     }
                 }
             }
-            screen.push(ScreenLabel { text: label.text, anchor: pixel, side: label.side });
+            screen.push(ScreenLabel { text: label.text, anchor: pixel, side: label.side, cover });
         }
         (pose.and_then(|p| p.caption), key, screen)
+    }
+
+    /// Whether a leader passing pixel `at` runs in front of the labelled part: the camera's first hit there
+    /// is another part, nearer the eye than the label's anchor.
+    pub fn leader_runs_in_front(&self, camera: &Camera3, size: [u32; 2], cover: &LabelCover, at: [f64; 2]) -> bool {
+        let Ok(ray) = camera.ray_from_viewport(at[0], at[1], size[0], size[1]) else { return false };
+        let Some(hit) = intersect_mesh(&ray, self.geometry.mesh()) else { return false };
+        let parts = self.structure.parts();
+        let Some(first) = self.geometry.part_of_triangle(hit.triangle_index()) else { return false };
+        let mut current = Some(first);
+        while let Some(c) = current {
+            if c == cover.tag {
+                return false;
+            }
+            current = parts[c].parent();
+        }
+        hit.distance() < cover.depth * (1.0 - LABEL_OCCLUSION_TOLERANCE)
     }
 
     fn pose(&self) -> Option<svf_core::structure_animation::Pose> {
@@ -1212,7 +1235,7 @@ mod tests {
 
     /// Two balls on the z axis, seen from +z: the back one's label is anchored on its
     /// front surface, straight behind the front ball.
-    fn labels_seen_past(front_opacity: f64) -> Vec<String> {
+    fn labels_in_view(front_opacity: f64) -> Vec<ScreenLabel> {
         let ball = |id: &str, z: f64, opacity: f64| {
             format!(
                 "Part(id: \"{id}\", name: \"{id}\", parent: None, description: \"d\", colour: (0.5, 0.5, 0.5), opacity: {opacity},                  geometry: Some(Ellipsoid(centre: (0.0, 0.0, {z}), radii: (1.0, 1.0, 1.0))))"
@@ -1239,15 +1262,22 @@ mod tests {
         .unwrap();
         let projection = svf_core::camera::PerspectiveProjection::new(0.8, 1.0, 0.1, 100.0).unwrap();
         let camera = Camera3::new(look, svf_core::camera::Projection3::Perspective(projection));
-        let mut names: Vec<String> = scene.overlay_items(&camera, [400, 400]).2.into_iter().map(|l| l.text).collect();
-        names.sort();
-        names
+        let mut labels = scene.overlay_items(&camera, [400, 400]).2;
+        labels.sort_by(|a, b| a.text.cmp(&b.text));
+        labels
+    }
+
+    fn labels_seen_past(front_opacity: f64) -> Vec<String> {
+        labels_in_view(front_opacity).into_iter().map(|l| l.text).collect()
     }
 
     #[test]
-    fn a_label_behind_an_opaque_part_is_dropped_but_not_behind_a_translucent_one() {
+    fn a_label_behind_an_opaque_part_is_dropped_but_behind_a_translucent_one_it_stays_marked_covered() {
         assert_eq!(labels_seen_past(1.0), ["front"], "the opaque front ball hides the back ball's anchor");
-        assert_eq!(labels_seen_past(0.4), ["back", "front"], "a translucent part in front does not hide a label");
+        let seen = labels_in_view(0.4);
+        assert_eq!(seen.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["back", "front"]);
+        assert!(seen[0].cover.is_some(), "the back label is covered, so its leader is dotted over the front ball");
+        assert!(seen[1].cover.is_none(), "the front label is visible, so its leader stays solid");
     }
 
     #[test]

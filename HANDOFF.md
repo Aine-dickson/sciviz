@@ -81,7 +81,11 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-1. **The user hand-tests the digestive item:**
+0. 2026-11-28: the user hand-tested the digestive item; the only complaint was label tips that looked to sit on
+   foreground organs. Fixed with dotted leaders over covering parts (`docs/labels.md` section 4, "Depth cue"); the user
+   rebuilt and confirmed the labels look right. The change is **uncommitted** on `c5-digestive-adaptation`
+   (`overlay.rs`, `structure_view.rs`, `main.rs`, `labels.md`). Next: commit it, then open the PR.
+1. **The user hand-tests the digestive item** (remaining points; labels are now done):
    `target\release\svf-explorer.exe --structure fixtures\items\digestive.item.ron --timeline story`. Look at:
    - the food through the small intestine, where the path turns up to 109°;
    - the pace (60 mm/s for every organ), caption wording and the labels;

@@ -248,7 +248,10 @@ impl Explorer {
             key: &key,
             labels: &labels,
         };
-        let (overlay, _) = svf_render::overlay::compose_overlay(&mut self.text_kit, &input);
+        let in_front = |label: &svf_render::overlay::ScreenLabel, at: [f64; 2]| {
+            label.cover.as_ref().is_some_and(|c| scene.leader_runs_in_front(&camera, size, c, at))
+        };
+        let (overlay, _) = svf_render::overlay::compose_overlay_with(&mut self.text_kit, &input, &in_front);
         renderer.set_overlay(&overlay, &self.text_kit);
     }
 
