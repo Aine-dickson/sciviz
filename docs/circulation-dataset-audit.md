@@ -1,6 +1,6 @@
 # Dataset audit for breathing and circulation (C7, step 1)
 
-Date: 2026-11-28. Status: **step 1 (audit) done; the step 2 design is next** (Opus). The candidate comes from
+Date: 2026-11-28. Status: **step 1 (audit) done; the step 2 design is `docs/circulation-adaptation.md`, which replaces D2 below.** The candidate comes from
 `docs/item-output-bar.md` ("Breathing and circulation", TRN: linked systems and flow). Decision D4 applies, as for C5: any source may
 be used if its terms are honoured. The user has already accepted share-alike output (`docs/biology-dataset-audit.md` section 2).
 
@@ -123,20 +123,14 @@ belongs to the step 2 design.
 
 - **D1.** BodyParts3D is the backbone: airway, heart chambers and cavities, great vessels, ribs and diaphragm, in the
   digestive item's frame.
-- **D2.** The lung surfaces come from HRA lung v1.4, one body per lobe, fitted into BodyParts3D by a similarity transform
-  anchored on the bronchi. The fit's error is measured and recorded.
+- **D2 (replaced by D1 and D2 of `docs/circulation-adaptation.md`).** The lung surfaces come from HRA lung v1.4, one body
+  per lobe. A single similarity fit on the bronchi was measured and does not hold (up to 31 mm of conflict); the design
+  fits each lung at the hilum and pushes it out of its neighbours.
   - Fallback if the fit is poor: an envelope built around BodyParts3D's own intrapulmonary trees, scored lower for form.
   - The item states that the lungs come from a different body.
 - **D3.** The Rodero heart is not used in this item.
 - **D4.** Capillaries are not drawn. Exchange in the lungs and the body is an explicit, labelled kit step, never hidden.
 
-## 7. Next (step 2, design: Opus)
+## 7. Next
 
-`docs/circulation-adaptation.md`, written as `docs/digestive-adaptation.md` was. It covers:
-
-- the element list (trunk elements only);
-- the HRA fit and its measured error;
-- the circuit model (section 5) and the item's beats;
-- build steps with acceptance checks.
-
-Its first measurement: fit the HRA bronchi to BodyParts3D's, then report the residual and the overlaps with ribs, heart and diaphragm.
+The step 2 design is written: `docs/circulation-adaptation.md`. Its first build step is B1 (`glb_import`).

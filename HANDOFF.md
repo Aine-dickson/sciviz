@@ -82,7 +82,13 @@ with about 75% confidence that SVF produces valuable output across several subje
 ## Exact next action
 
 - **Priority from 2026-11-28 (the user): breathing and circulation (C7), then the water and particle view.**
-  - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md` (uncommitted).
+  - **C7 step 2, the design, is written: `docs/circulation-adaptation.md`** (branch `c7-circulation-audit`, local, no
+    PR). Decisions D1 to D8, build steps B1 to B6. Key findings: a single similarity fit of the HRA lungs fails (up to
+    31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
+    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **Next action: B1, `glb_import`.** It
+    needs the user's call on adding `serde_json` to `svf-core` (recommended). B2, the fit, is the risky step and gates
+    the item (its fallback is in D2).
+  - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md`.
     - BodyParts3D is the backbone. Every join on both loops is within 2.5 mm, and the chamber cavities are closed.
     - BodyParts3D has no lung surface, so the lung lobes come from HRA lung v1.4 (CC BY 4.0), fitted into the
       BodyParts3D frame.

@@ -1,0 +1,166 @@
+# Breathing and circulation from BodyParts3D and HRA: adaptation design (C7 step 2)
+
+Date: 2026-11-28. Status: **design decided; build not started.** It follows `docs/circulation-dataset-audit.md` (step 1)
+and amends that file's section 6 (D2 there is replaced by D2 here). It is written in the form of
+`docs/digestive-adaptation.md`. The item answers one question: do the biology kit's `Tract` and `Flow` extend to linked
+systems with closed loops? **They do not as they stand; D3 and D4 say what replaces them.**
+
+## 1. What the measurements showed
+
+Measured on 2026-11-28 with throw-away Python (numpy and scipy) on the local copies in `datasets/` (gitignored). B2
+reproduces the numbers that matter and asserts them.
+
+- **BodyParts3D (BP3D) holds the airway, the heart and both loops, and every join is within 2.5 mm** (audit section 3).
+  The four chamber cavities are single closed shells. The voxel volumes of the heart (423 cm³), liver (1,460) and ribs (667)
+  match the files' stated volumes, which checks the voxel fill used below.
+- **BP3D holds no lung surface.** Its lungs are only the intrapulmonary trees (85 cm³ each). The lung comes from HRA lung
+  v1.4: 3,615 cm³ from the bronchopulmonary segments, which is a plausible adult male lung.
+- **The two men differ, and no single similarity transform joins the lungs to BP3D's intrapulmonary trees.**
+
+  | Fit of the HRA lungs into the BP3D frame | Result |
+  |---|---|
+  | Both lungs, one similarity transform, 19 bronchus landmarks (segmental bronchus to segmental tree) | Scale 1.133, a sensible orientation (HRA Y up maps to BP3D Z up, 9° pitch). The lung surface lies in the ribs at 6.3 % of points (up to 8.9 mm), in the heart at 1.1 % (7.7 mm) and in the liver up to 12.9 mm. BP3D's left airway trees stick out of the lobes by up to 31 mm. |
+  | Same, with segment centres as landmarks | Worse: the lungs shrink to scale 0.75 to 0.85, and 30 to 50 % of the trees end up outside. |
+  | Optimised for containing the BP3D trees and clearing the neighbours | Nothing satisfies both. About 10 to 15 mm of conflict remains. |
+  | A smooth warp that makes the lungs hold the trees | **Rejected:** it did not converge. It moved points up to 53 mm and still left 9 mm of overlap. |
+  | **Each lung alone, anchored at the hilum, then a one-sided push out of the neighbours** | **Right:** scale 1.11, turn 4.8°, anchors within 3.1 mm (median), push 0.8 mm rms and 6.3 mm at most, nothing left overlapping, 2,381 cm³. **Left:** with free orientation the optimiser turned it 56°; with the turn penalised, the scale swings from 1.0 to 1.36 depending on the penalty. So the left lung is underdetermined without constraints (D2). |
+
+- **The hilum is the right place to join the lungs.** Both sources have the main bronchus, the pulmonary artery trunk and
+  the four vein trunks there. Away from it the two men's anatomy disagrees, so the design does not try to make BP3D's
+  intrapulmonary trees and the HRA lobes agree (D1).
+- **HRA lobes are closed per lobe, and the lobes share fissure edges.** A lobe such as the right upper lobe is 2,542
+  triangles with no open edge; the left lower lobe has 4. Whole lungs have 2,000 or more edges shared by more than two
+  triangles at the fissures, so **lobes are the bodies**, not whole lungs.
+- **The HRA file is GLB 2.0 in metres, Y up, 58 primitives:** 23 bronchopulmonary segments, 6 hilum pieces, and the
+  bronchial tree with cartilage rings (386 and 355 tiny components in the "tertiary cartilage" pieces). A reader needs
+  node transforms and names.
+- **`serde_json` is not in the workspace.** B1 either adds it to `svf-core` or writes a small JSON reader. See section 4.
+- **BP3D's concepts for branching vessels pull in whole subtrees**: the brachiocephalic artery concept is 93 elements
+  reaching 802 mm, and each common iliac artery 18 elements reaching 1,093 mm, down the leg. Trunk elements are chosen by
+  name (D5).
+
+## 2. Decisions
+
+- **D1. Lungs: the HRA lobes and the HRA bronchi, both from one body, so they agree with each other.**
+  - BP3D's intrapulmonary trees are not drawn.
+  - The lungs meet BP3D only at the hilum: the main bronchus, the pulmonary artery trunk and the four vein trunks.
+  - The item says the lungs come from a different man than the rest of the body.
+- **D2. A constrained fit per lung, then a capped push-out.** The unconstrained fits above are either wrong or
+  underdetermined, so:
+  - One scale is shared by both lungs. Orientation stays within 10° of the joint bronchus-landmark fit. Translation is free
+    per lung and is set by the BP3D hilum anchors (the far ends of the main bronchus, the artery trunk and the vein trunks).
+  - The cost adds the overlap with the heart, liver, diaphragm, ribs, aorta, oesophagus, trachea, venae cavae and
+    pulmonary trunk, measured on a 2 mm grid of each organ's distance transform.
+  - Then a one-sided push out of the neighbours, smoothed over 20 mm. Record its rms, 95th percentile and maximum.
+  - **Acceptance (asserted by the tool):**
+    - hilum anchors within 5 mm (median per vessel);
+    - push at most 2 mm rms and 10 mm at most;
+    - no lung vertex inside an obstacle at the end;
+    - each lung's volume between 1,500 and 3,000 cm³;
+    - the two lungs at least 10 mm apart.
+  - **Fallback if the checks fail:** lungs built from BP3D's own chest space, scored lower for form, and said so in the
+    item. This is the main risk of the whole item.
+- **D3. A circulation model: a directed graph, of which the tract is the linear case.**
+  - **Name:** the new module is `svf_core::circulation`, not `circuit`, because `kits::circuit` is the electrical kit.
+  - `CirculationFile` records, as `TractFile` does for the digestive tract, every fact about the derivation:
+    - `segments`: a body for each, with provenance, closed volume and stated volume;
+    - `links`: directed, per network (`blood` or `air`), with a centreline for each link through the shared segment,
+      one per (in-link, out-link) pair, since the right atrium has two inlets;
+    - `exchanges`: the capillary beds the data cannot show, `lungs` and `body`, each saying which segments it joins and
+      that it is not drawn from data;
+    - a blood state (`oxygen-rich` or `oxygen-poor`) for each blood segment.
+  - **Rule 1, adjacency:** a `Flow` may pass from one segment to another only along a link of its network. This
+    generalises `BiologyKit::route` (`kits/biology.rs:227`) from "the next organ in the list". The digestive tract
+    becomes a linear set of links built inside the kit, so `digestive.item.ron` and its fixtures do not change.
+  - **Rule 2, state:** the blood state flips across an exchange and nowhere else. This makes the pulmonary arteries
+    oxygen-poor and the pulmonary veins oxygen-rich by data, not by what the author colours them.
+  - **Rule 3, a loop returns:** a `Flow` may end where it began, and the figure of eight is two loops through the heart.
+    A flow longer than one lap is refused, so a mistake cannot circle forever.
+- **D4. Kit verbs.**
+  - `Flow(blood, along: [...])` reuses `Verb::Flow` (`item.rs:130`). The colour comes from each segment's state, never
+    from the author. At an exchange the kit fades the particles out at the artery end and back in at the vein start,
+    with the change of colour, and the key names the exchange as not drawn from data.
+  - **`Breathe(in)` and `Breathe(out)`** are new `Verb` variants. One verb compiles to:
+    - air particles along the airway centrelines, then a `Spread` into the lobes;
+    - the lobes `Grow` about the hilum;
+    - the ribs `Turn` (the C2 hinge);
+    - the diaphragm `Move`s down by a stated amount.
+  - A dome cannot flatten with `Grow`. The diaphragm moving as one body is a **stated F0 approximation**, said in the notes.
+  - The breath's size and rate are chosen, textbook ranges, and said so.
+- **D5. Elements: trunk elements by name, never whole concepts.**
+  - Airway: trachea (FMA7394), main bronchi (FMA7395, FMA7396).
+  - Heart: the four cavities (FMA11359, FMA9291, FMA9465, FMA9466), plus the walls for outline.
+  - Great vessels: pulmonary trunk (FMA8612); the right and left pulmonary arteries (FMA50872, FMA50873) by the element
+    named for the trunk only; the four pulmonary veins' trunks (FMA49911, 49913, 49914, 49916), the element touching the
+    left atrium; the ascending aorta, arch, descending and abdominal aorta (FMA3736, 3768, 3784, 3789); the superior and
+    inferior venae cavae (FMA4720, FMA10951).
+  - Ribs (FMA7480), sternum (FMA7485) and diaphragm (FMA13295).
+  - The body loop leaves the aorta and returns to the venae cavae through one exchange, `body`. No limb vessels are
+    drawn. The audit's iliac and brachiocephalic examples are not used.
+- **D6. Frame and files, as C5 D6 and D7.**
+  - Millimetres, +Y up and front +Z, centred on the thorax's box; the transform goes into `Provenance.frame_transform`.
+  - The tool writes `fixtures/items/circulation-bp3d.svfmesh` (CC BY-SA, carrying both attributions) and
+    `fixtures/items/circulation.circulation.ron`. Compilation never needs `datasets/`.
+  - The diaphragm's 4 open edges are closed by `mesh_repair::close`, and the cap share is recorded.
+  - Attribution: BP3D as in audit section 2, and Browne and Schlehlein (2024), "3D Reference Organ for Lung, Male v1.4",
+    https://doi.org/10.48539/HBM532.KLZD.394, CC BY 4.0.
+- **D7. Fidelity, proposed and judged at the end against `docs/item-output-bar.md`.**
+
+  | Parts | Form | Behaviour | Appearance |
+  |---|---|---|---|
+  | BP3D airway, heart, vessels, ribs, diaphragm | F3 | F1 | F1 |
+  | Lungs (HRA, fitted) | F2: real, from another body, with the change recorded | F1 | F1 |
+  | Breathing motion | – | F0 to F1: hand-timed, textbook rate | – |
+  | Blood routing | – | F1: by the graph rule | – |
+  | Capillary exchange | not drawn | F0, stated | – |
+- **D8. One item, `breathing-circulation.item.ron`, about 8 beats.**
+  1. The whole system, with the airway and the two loops named.
+  2. Breathe in: air down the airway, the ribs lift, the diaphragm drops, the lungs fill.
+  3. Breathe out.
+  4. Blood from the body to the right heart, then out by the pulmonary arteries.
+  5. The lung exchange: the blood turns oxygen-rich as air arrives.
+  6. The pulmonary veins to the left heart, then out by the aorta.
+  7. The body exchange: the blood turns oxygen-poor.
+  8. Both loops together while breathing.
+
+## 3. Build steps (Sonnet), each with its acceptance check
+
+- **B1. `svf_core::glb_import`:** GLB 2.0 JSON and BIN chunks, positions, indices, node transforms and names. Errors name
+  the node.
+  - Check: a tiny GLB built inside the test gives its triangles. The HRA file gives 58 primitives and the segment names in
+    section 1.
+  - Decision needed: add `serde_json` to `svf-core`, or write a small JSON reader. **Recommended:** add `serde_json`;
+    it is a one-line dependency, and a hand-written JSON reader is more code to get wrong. This is the user's call.
+- **B2. The fit, in `crates/svf-core/examples/circulation_adapt.rs` (the risky step).**
+  - Needs an exact inside test at grid scale. `centreline::winding_number` (`centreline.rs:362`) costs one pass over
+    every triangle per query, too slow for tens of thousands of points. So the tool fills a 2 mm grid by ray parity,
+    as the Python did, and takes a distance transform of it.
+  - Check: D2's five acceptance numbers, printed and asserted; a rerun gives byte-identical files.
+- **B3. Centrelines.** Harmonic fields (`centreline`, as C5 D3) through each link's segment, between its contact patches
+  with the neighbouring segments; the HRA bronchi for the airway.
+  - Check, as C5: every centreline point is inside its body, and join gaps are recorded.
+  - Risk to look at first: the heart's four cavities have two or three openings each, and a harmonic field needs one
+    entry and one exit patch per link pair.
+- **B4. `svf_core::circulation`:** the file, `validate`, and Rules 1 to 3.
+  - Check: unit tests that a flipped state, a link out of its network, a missing exchange, and a flow with two laps are
+    each refused, naming the pair.
+- **B5. Kit: `Circulation(id, file)`, `Flow` over links, and `Breathe`,** in `kits/biology.rs` or a sibling.
+  - Check: tests in the style of `digestive_item.rs` (inside the pipe at every 0.2 s, colour follows state, order along
+    the loop). Each rule is checked by breaking it. The digestive tests still pass unchanged.
+- **B6. The item, the evidence and the register.**
+  - `fixtures/items/breathing-circulation.item.ron`, screenshots in `docs/evidence/c7-circulation/`, a row in
+    `docs/item-output-bar.md`, the guide's biology section extended.
+  - Then the user's hand test.
+
+Steps B1 to B4 can be built and tested without a GPU. B2 gates the item: if D2's checks cannot be met, take the
+fallback in D2 and record that.
+
+## 4. Open points
+
+- **`serde_json`:** the user's call (B1).
+- **The diaphragm:** a rigid down-move is the cheapest honest model. A real flattening needs a mesh deformation that
+  does not exist in the engine, so it is not planned.
+- **The left lung's scale and turn** are constrained by D2, not measured. The tool must report them with the fit, and the
+  item's notes state that the lungs are fitted, not measured on this body.
+- **The right lung's scale of 1.11** (and the shared scale in D2) will be checked against the measured lung volume
+  (1,500 to 3,000 cm³); a shared scale that fails it for one lung means the check fails and the fallback applies.
