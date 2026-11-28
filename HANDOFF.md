@@ -87,7 +87,7 @@ with about 75% confidence that SVF produces valuable output across several subje
     31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
     model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1, B2 and the blood-network part of B3 are done** (B3: `examples/circulation_lines.rs`; 22 links, 9 on a harmonic-field line and 13 on a join path
     as in C5 D4, all inner points inside; report in `docs/evidence/c7-circulation/lines-report.txt`; the airway, the exchange links and the written fixture files are not done).
-    **Next: B4, `svf_core::circulation` (the file and its rules), which B3's output feeds.** Earlier: B1 and B2 (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
+    **B4 is done:** `svf_core::circulation` (the file and its three rules, 8 tests, rules checked by breaking them; library suite 508 passed). **Next: the tool that writes the real fixtures** (`circulation-bp3d.svfmesh` and `circulation.circulation.ron`) from the B2 fit and B3 lines, with the airway and the two exchanges, then B5 (the kit). Earlier: B1 and B2 (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
     `docs/evidence/c7-circulation/fit-report.txt`; acceptance figures were amended after measuring, with reasons in the
     design). **Open point for B5: the fit draws the lungs near full capacity
     (6.4 L), see the design's B2 limits.** B1: no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA

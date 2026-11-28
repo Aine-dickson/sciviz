@@ -233,3 +233,32 @@ fallback in D2 and record that.
     behaviour on the path, as the small intestine does, and the item's notes say so.
   - The path ends are the opening centroids, on the surface plane, and are not checked for being inside, as in C5.
   - The path was checked only for being inside the body, not for staying clear of the valves or the septum.
+
+**B4 results (2026-11-28, `svf_core::circulation`):**
+
+- **The file** (`CirculationFile`, RON, like `TractFile`): `segments` (a body each, with its network, blood state, source
+  elements, closed and stated volume), `passages` and `exchanges`, with the provenance. A **passage** is the path through
+  one segment from the segment before it to the one after it, so the right atrium has one passage for each inlet; an
+  **exchange** joins the segments that end in a bed to those that start from it, and carries the note that it is not
+  drawn from data. This replaces the plan's "a centreline per link": per segment is what the kit needs, and the pair
+  (before, after) is what separates two ways through one chamber.
+- **Validation** names the problem: unique ids; a blood state for every blood segment and none for an airway; every
+  passage in its own network, joining known, different segments; no passage twice; a path through every segment; the blood
+  state equal across every passage, and different across every exchange; exchanges only between blood segments.
+- **`route(network, along)`** checks a flow and returns its steps (passages and exchanges, in order):
+  - rule 1: a pair must be linked by a passage or an exchange, or the error names the pair and what does follow;
+  - rule 3: a segment appears twice only as the first and last of a closed lap; a closed lap needs no segment named
+    twice, since the lap's last link back to the first is checked and its passage chosen from the segment before it;
+  - at the two ends of an **open** route the neighbour is not named, so any passage that fits is a candidate. If there are
+    several (the right atrium) the route is refused as ambiguous, telling the author to name the neighbour or close the
+    lap. This was found by a failing test: the first version demanded a passage with no neighbour, which refused
+    `[rv, pa, pv, la]`.
+- **Tests:** 8 in the module (a closed lap of 10 steps with the two exchanges at the right places, from any start; open
+  routes; rules 1, 2 and 3; ambiguity; validation; RON round trip), on the smallest figure of eight. **The rules were
+  checked by breaking them,** as in C5: letting any two segments be linked fails 4 tests; dropping the state check fails
+  the rule 2 test; letting an exchange keep the state fails it; letting a segment repeat fails the rule 3 test. The library
+  suite is 508 passed (500 before), and clippy reports nothing in the module.
+- **Not done:** the real file is not written yet. The tool that writes `circulation-bp3d.svfmesh` and
+  `circulation.circulation.ron` must still combine the fit (B2) and the lines (B3), cover the airway and give the two
+  exchanges. Airways have passages but no exchanges and no state, and there is no link between the airway and the lung
+  bodies yet.
