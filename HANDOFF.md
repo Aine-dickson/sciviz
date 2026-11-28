@@ -81,6 +81,16 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
+- **Priority from 2026-11-28 (the user): breathing and circulation (C7), then the water and particle view.**
+  - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md` (uncommitted).
+    - BodyParts3D is the backbone. Every join on both loops is within 2.5 mm, and the chamber cavities are closed.
+    - BodyParts3D has no lung surface, so the lung lobes come from HRA lung v1.4 (CC BY 4.0), fitted into the
+      BodyParts3D frame.
+    - `Tract`/`Flow` lack cycles, forks and exchange (section 5 of the audit).
+  - Next is the step 2 design, `docs/circulation-adaptation.md` (Opus). It starts by measuring the HRA-to-BodyParts3D
+    bronchus fit. The HRA GLB is in `datasets/hra/lung-male-v1.4/` (local only). SVF has no GLB reader yet.
+- Point 0 below is done: the label fix is committed (`b78b66a`). The C5 PR is still not opened; the branch is not pushed.
+
 0. 2026-11-28: the user hand-tested the digestive item; the only complaint was label tips that looked to sit on
    foreground organs. Fixed with dotted leaders over covering parts (`docs/labels.md` section 4, "Depth cue"); the user
    rebuilt and confirmed the labels look right. The change is **uncommitted** on `c5-digestive-adaptation`
