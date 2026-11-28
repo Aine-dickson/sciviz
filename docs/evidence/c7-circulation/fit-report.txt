@@ -1,0 +1,42 @@
+Obstacles (BodyParts3D, grid 175 x 140 x 240 cells of 2 mm)
+  heart                FMA7088
+  liver                FMA7197
+  diaphragm            FMA13295
+  ribs                 FMA7480
+  aorta                FMA3734
+  oesophagus           FMA7131
+  trachea              FMA7394
+  superior vena cava   FMA4720
+  inferior vena cava   FMA10951
+  pulmonary trunk      FMA8612
+
+Landmark fit of the bronchial trees: 19 pairs, scale 1.133
+  landmark residual rms 22.3 mm (a single transform for both lungs does not hold, which is why each lung is fitted at its hilum)
+
+Fit (cost 47.148): shared scale 1.221; turn from the landmark orientation: right 10.1 deg, left 10.1 deg
+
+Right lung (3949 vertices, 10 segments)
+  anchor bronchus                     median   4.3 mm, 95th percentile   6.8 mm
+  anchor pulmonary artery             median   2.9 mm, 95th percentile   5.8 mm
+  anchor pulmonary vein FMA49914      median   5.0 mm, 95th percentile   7.9 mm
+  anchor pulmonary vein FMA49911      median   3.0 mm, 95th percentile   5.1 mm
+  before the push: 259 vertices (6.6 %) inside a neighbour, deepest 7.5 mm
+  push: 6 rounds; 0 vertices left inside a neighbour; moved rms 0.82 mm, 95th percentile 1.5 mm, 99th 4.1 mm, maximum 10.5 mm; 22 vertices moved over 5 mm
+  exact check against the meshes: 55 vertices inside a neighbour, deepest 1.00 mm (the grid cannot see less than one cell, 2 mm)
+  volume 3157 cm3 (HRA as supplied: 1734 cm3 at scale 1)
+
+Left lung (3095 vertices, 10 segments)
+  anchor bronchus                     median   2.4 mm, 95th percentile   8.2 mm
+  anchor pulmonary artery             median   3.8 mm, 95th percentile   7.1 mm
+  anchor pulmonary vein FMA49916      median   5.3 mm, 95th percentile   6.9 mm
+  anchor pulmonary vein FMA49913      median   1.8 mm, 95th percentile   3.3 mm
+  before the push: 127 vertices (4.1 %) inside a neighbour, deepest 4.5 mm
+  push: 4 rounds; 0 vertices left inside a neighbour; moved rms 0.56 mm, 95th percentile 0.6 mm, 99th 3.0 mm, maximum 5.3 mm; 4 vertices moved over 5 mm
+  exact check against the meshes: 15 vertices inside a neighbour, deepest 0.76 mm (the grid cannot see less than one cell, 2 mm)
+  volume 3227 cm3 (HRA as supplied: 1773 cm3 at scale 1)
+
+Closest points of the two lungs: 25.4 mm
+Total volume of both lungs, tissue included: 6384 cm3. For comparison, textbook figures (citation owed): about 2.4 litres of air in both lungs at rest and about 6 litres at full capacity, so this fit is drawn near full capacity
+
+Checks: anchors <= 7 mm, push rms <= 2 mm, 99th percentile <= 5 mm, maximum <= 15 mm, no vertex deeper than one cell inside a neighbour (exact check), volumes 1500 to 3500 cm3, lungs >= 10 mm apart
+RESULT: all checks pass

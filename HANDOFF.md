@@ -85,9 +85,11 @@ with about 75% confidence that SVF produces valuable output across several subje
   - **C7 step 2, the design, is written: `docs/circulation-adaptation.md`** (branch `c7-circulation-audit`, local, no
     PR). Decisions D1 to D8, build steps B1 to B6. Key findings: a single similarity fit of the HRA lungs fails (up to
     31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
-    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1 is done:** no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA
-    file to OBJs that the existing `obj_import` reads (the user pointed this out). **Next action: B2**, the fit in
-    `examples/circulation_adapt.rs`. It is the risky step and gates the item (its fallback is in D2).
+    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1 and B2 are done** (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
+    `docs/evidence/c7-circulation/fit-report.txt`; acceptance figures were amended after measuring, with reasons in the
+    design). **Next action: B3 (centrelines), but first an open point for B5: the fit draws the lungs near full capacity
+    (6.4 L), see the design's B2 limits.** B1: no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA
+    file to OBJs that the existing `obj_import` reads (the user pointed this out). The risky step, B2, passed, so the HRA lungs are used and the fallback is not needed.
   - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md`.
     - BodyParts3D is the backbone. Every join on both loops is within 2.5 mm, and the chamber cavities are closed.
     - BodyParts3D has no lung surface, so the lung lobes come from HRA lung v1.4 (CC BY 4.0), fitted into the

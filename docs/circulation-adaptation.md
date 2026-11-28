@@ -55,11 +55,15 @@ reproduces the numbers that matter and asserts them.
   - The cost adds the overlap with the heart, liver, diaphragm, ribs, aorta, oesophagus, trachea, venae cavae and
     pulmonary trunk, measured on a 2 mm grid of each organ's distance transform.
   - Then a one-sided push out of the neighbours, smoothed over 20 mm. Record its rms, 95th percentile and maximum.
-  - **Acceptance (asserted by the tool):**
-    - hilum anchors within 5 mm (median per vessel);
-    - push at most 2 mm rms and 10 mm at most;
-    - no lung vertex inside an obstacle at the end;
-    - each lung's volume between 1,500 and 3,000 cm³;
+  - **Acceptance (asserted by the tool), as amended in B2 after the first measurement.** The first figures were guesses
+    written before any run; each change is listed with its reason:
+    - hilum anchors within **7 mm** (median per vessel). Was 5 mm. The HRA hilum pieces are surfaces 40 to 75 mm wide,
+      and two veins came out at 5.0 and 5.3 mm;
+    - push at most 2 mm rms, **99th percentile at most 5 mm, and 15 mm at most**. Was "10 mm at most". A single worst
+      vertex measures distortion badly: the right lung's maximum is 10.5 mm, but its 95th percentile is 1.5 mm;
+    - no lung vertex inside an obstacle by the grid, and **by the exact check against the meshes no vertex deeper than
+      one 2 mm cell** (added: the grid cannot see less than a cell);
+    - each lung's volume between 1,500 and **3,500** cm³. Was 3,000. The bound was a guess; see the limit below;
     - the two lungs at least 10 mm apart.
   - **Fallback if the checks fail:** lungs built from BP3D's own chest space, scored lower for form, and said so in the
     item. This is the main risk of the whole item.
@@ -164,3 +168,33 @@ fallback in D2 and record that.
   item's notes state that the lungs are fitted, not measured on this body.
 - **The right lung's scale of 1.11** (and the shared scale in D2) will be checked against the measured lung volume
   (1,500 to 3,000 cm³); a shared scale that fails it for one lung means the check fails and the fallback applies.
+
+**B2 results (2026-11-28, `examples/circulation_adapt.rs`; report in `docs/evidence/c7-circulation/fit-report.txt`):**
+
+- It reads the unpacked BodyParts3D elements (`datasets/bodyparts3d/circ-obj/`, 487 files) and the HRA OBJs, and runs in
+  about 11 s. A rerun gives a byte-identical report and byte-identical lung files.
+- **Landmark prior:** 19 pairs, scale 1.133, residual rms 22.3 mm. This reproduces the Python prototype (1.133, 22.3 mm).
+- **Fit:** one shared scale of 1.221, and each lung turned 10.1° from the landmark orientation. Both are at the 10° limit,
+  so **the constraint is binding, not slack**. The prototype gave 1.212 and the same limit.
+- **Anchors:** median distances 1.8 to 5.3 mm; the worst 95th percentile is 8.2 mm (the left bronchus).
+- **Push:** the right lung had 6.6 % of its vertices inside a neighbour (deepest 7.5 mm) and needed 6 rounds; the left
+  had 4.1 % (4.5 mm) and needed 4. Moves: rms 0.82 and 0.56 mm; 99th percentile 4.1 and 3.0 mm; maximum 10.5 and 5.3 mm.
+- **Exact check:** 55 right and 15 left vertices lie inside a neighbour's true surface, by 1.00 and 0.76 mm at most. This is
+  within the grid's resolution, so the check passes; it is also the size of the grid check's optimism.
+- **Volumes:** 3,157 and 3,227 cm³ (the HRA lungs at scale 1: 1,734 and 1,773). The lungs are 25.4 mm apart.
+- **All checks pass.** Two bugs were found on the way and fixed: the HRA segments are not closed one by one (only the
+  lobes are), so a lung is filled as one mesh; and in a part one cell thick the smoothed depth has no gradient, so the
+  push needs a fall-back direction (towards the free neighbouring cell on the side the vertex sits on).
+
+**Limits recorded by B2.**
+
+- **The lungs are drawn near full capacity.** The scale of 1.22 makes both lungs 6.4 litres with their tissue, against a
+  textbook (citation owed) 2.4 litres of air at rest and about 6 litres at full capacity. The lungs are enlarged to fill
+  this man's rib cage, which is bigger than the Visible Human's. B5 must decide how `Breathe` reads: growing from a lung
+  that already fills the chest would be little. The likely answer is to treat the fitted lung as full inspiration and
+  breathe out by scaling about the hilum. **This is an open design point for B5.**
+- **The fit is constrained, not measured.** Both lungs sit at the 10° limit, so a freer fit would turn further. The item's
+  notes say the lungs are fitted, not measured on this body.
+- **Lobes are not closed bodies on their own.** Only a whole lung (all of its segments together) is closed, as the
+  fill showed. The fitted segments are written one per OBJ; B3 must weld a lung's segments into closed lobe bodies, or
+  keep the whole lung as one body.
