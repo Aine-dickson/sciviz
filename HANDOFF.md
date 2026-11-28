@@ -85,9 +85,11 @@ with about 75% confidence that SVF produces valuable output across several subje
   - **C7 step 2, the design, is written: `docs/circulation-adaptation.md`** (branch `c7-circulation-audit`, local, no
     PR). Decisions D1 to D8, build steps B1 to B6. Key findings: a single similarity fit of the HRA lungs fails (up to
     31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
-    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1 and B2 are done** (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
+    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1, B2 and the blood-network part of B3 are done** (B3: `examples/circulation_lines.rs`; 22 links, 9 on a harmonic-field line and 13 on a join path
+    as in C5 D4, all inner points inside; report in `docs/evidence/c7-circulation/lines-report.txt`; the airway, the exchange links and the written fixture files are not done).
+    **Next: B4, `svf_core::circulation` (the file and its rules), which B3's output feeds.** Earlier: B1 and B2 (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
     `docs/evidence/c7-circulation/fit-report.txt`; acceptance figures were amended after measuring, with reasons in the
-    design). **Next action: B3 (centrelines), but first an open point for B5: the fit draws the lungs near full capacity
+    design). **Open point for B5: the fit draws the lungs near full capacity
     (6.4 L), see the design's B2 limits.** B1: no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA
     file to OBJs that the existing `obj_import` reads (the user pointed this out). The risky step, B2, passed, so the HRA lungs are used and the fallback is not needed.
   - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md`.

@@ -1,0 +1,30 @@
+segment                        from                           to                             entry  exit  line mm   inside max turn   path
+svc                            (far end)                      ra                                75   126     34.9   46/46       17°  field   (field line: 0 split levels, Cotangent)
+ivc-lower                      (far end)                      ivc-upper                        440   137    143.1   46/46       13°  field   (field line: 0 split levels, Cotangent)
+ivc-upper                      ivc-lower                      ra                               160   205     96.2   46/46       28°  field   (field line: 0 split levels, Cotangent)
+ra                             svc                            rv                               137     7     62.3   46/46       43°  joins   (field line: 1 split levels, Cotangent)
+ra                             ivc-upper                      rv                               151     7     64.2   46/46       90°  joins   (field line: 2 split levels, Cotangent)
+  note: ra turns 90 degrees between 5 mm steps (over 60), by the joins path
+rv                             ra                             pulmonary-trunk                    8    23     74.9   46/46        8°  joins   (field line: 6 split levels, Cotangent)
+pulmonary-trunk                rv                             right-pulmonary-artery            51    42     49.3   46/46        5°  joins   (field line: 53 split levels, Cotangent)
+pulmonary-trunk                rv                             left-pulmonary-artery             51   206     45.3   46/46       10°  joins   (field line: 47 split levels, Cotangent)
+right-pulmonary-artery         pulmonary-trunk                (far end)                         16    41    126.1   46/46       60°  field   (field line: 0 split levels, Cotangent)
+  note: right-pulmonary-artery turns 60 degrees between 5 mm steps (over 60), by the field path
+left-pulmonary-artery          pulmonary-trunk                (far end)                        342   276    112.8   46/46       36°  field   (field line: 0 split levels, Cotangent)
+right-superior-pulmonary-vein  (far end)                      la                                25    13     31.5   46/46        9°  joins   (field line: 24 split levels, Uniform)
+right-inferior-pulmonary-vein  (far end)                      la                                16    15     27.4   46/46        2°  joins   (field line: 22 split levels, Uniform)
+left-superior-pulmonary-vein   (far end)                      la                                33    53     69.1   46/46       17°  field   (field line: 0 split levels, Cotangent)
+left-inferior-pulmonary-vein   (far end)                      la                                25    25     30.1   46/46       14°  field   (field line: 0 split levels, Cotangent)
+la                             right-superior-pulmonary-vein  lv                                 7    14     64.6   46/46       34°  joins   (field line: 24 split levels, Cotangent)
+la                             right-inferior-pulmonary-vein  lv                                 6    14     61.4   46/46       63°  joins   (field line: 19 split levels, Cotangent)
+  note: la turns 63 degrees between 5 mm steps (over 60), by the joins path
+la                             left-superior-pulmonary-vein   lv                                16    14     52.5   46/46       16°  joins   (field line: 7 split levels, Cotangent)
+la                             left-inferior-pulmonary-vein   lv                                17    14     59.7   46/46       42°  joins   (field line: 19 split levels, Cotangent)
+  (lv: 1 shared vertices between the two patches, each given to the nearer neighbour)
+lv                             la                             ascending-aorta                   20    81     58.8   46/46       42°  joins   (field line: 61 split levels, Cotangent)
+ascending-aorta                lv                             aortic-arch                       34    71     41.5   46/46        1°  joins   (field line: 10 split levels, Cotangent)
+aortic-arch                    ascending-aorta                descending-aorta                  66    63     93.7   46/46       24°  field   (field line: 1 split levels, Cotangent)
+descending-aorta               aortic-arch                    (far end)                        199   488    340.6   46/46       21°  field   (field line: 1 split levels, Cotangent)
+
+Checks: every inner centreline point is inside its segment's closed body (winding number). A field line is kept if it passes that and splits at most 2 of 64 level sets; otherwise the path runs through the joins (C5 decision D4)
+RESULT: all checks pass

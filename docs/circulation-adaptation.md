@@ -141,8 +141,9 @@ reproduces the numbers that matter and asserts them.
     every triangle per query, too slow for tens of thousands of points. So the tool fills a 2 mm grid by ray parity,
     as the Python did, and takes a distance transform of it.
   - Check: D2's five acceptance numbers, printed and asserted; a rerun gives byte-identical files.
-- **B3. Centrelines.** Harmonic fields (`centreline`, as C5 D3) through each link's segment, between its contact patches
-  with the neighbouring segments; the HRA bronchi for the airway.
+- **B3. Centrelines.** For each link through a segment, a harmonic-field line (`centreline`, as C5 D3) between the
+  segment's contact patches with its neighbours, **kept only where it is clean; otherwise a path through the joins, as
+  C5 D4** (amended after measuring, see the B3 results). The HRA bronchi for the airway (not yet done).
   - Check, as C5: every centreline point is inside its body, and join gaps are recorded.
   - Risk to look at first: the heart's four cavities have two or three openings each, and a harmonic field needs one
     entry and one exit patch per link pair.
@@ -198,3 +199,37 @@ fallback in D2 and record that.
 - **Lobes are not closed bodies on their own.** Only a whole lung (all of its segments together) is closed, as the
   fill showed. The fitted segments are written one per OBJ; B3 must weld a lung's segments into closed lobe bodies, or
   keep the whole lung as one body.
+
+**B3 results (2026-11-28, `examples/circulation_lines.rs`; report in `docs/evidence/c7-circulation/lines-report.txt`):**
+
+- **Scope.** This step measured the blood network's 22 links through 17 segments, and proved the method. It does not yet
+  write the fixture files, because their schema is B4's. It does not yet cover the airway (the HRA bronchi) or the
+  exchange links. The report is byte-identical on a rerun.
+- **Element choices found while looking** (they refine D5): the descending aorta concept (FMA3784) holds a whole-length
+  element, FJ3427 "Descending aorta" (335 mm), which overlaps the thoracic and abdominal ones, so FJ3427 alone is the
+  descending aorta; the inferior vena cava is two elements, upper (FJ3441) and lower (FJ3659), joined end to end.
+- **The risk was real.** On the straight vessels the field line is clean (0 to 1 split levels of 64, every inner point
+  inside, turns 13 to 36°, 60° for the right pulmonary artery). On every chamber and short fat segment it is not:
+  - right atrium 1 and 2 split levels, with 1 and 5 inner points outside;
+  - right ventricle 6; pulmonary trunk 53 and 47, 8 and 10 outside; right pulmonary veins 24 and 22;
+  - left atrium 7 to 24; left ventricle 61; ascending aorta 10;
+  - turns of 100 to 147° between 5 mm steps.
+- **Amendment to D3 of the centrelines, following C5 D4.** The openings of a chamber are small patches (6 to 20
+  vertices) on a bulging body, so the harmonic field has no clear passage, as with the small-intestine chunks. The rule:
+  - a **field line is kept** if every inner point is inside and at most 2 of 64 level sets split;
+  - otherwise the **path runs through the joins**: a quadratic Bézier from the entry opening's centroid to the exit
+    opening's centroid, passing exactly through the body's vertex centroid, then spaced evenly (46 inner points) and any
+    point outside pulled towards that centroid. In the ventricle this is a smooth U, as the blood does;
+  - the turn is **reported, not used**: a first rule that rejected a field line for turning 60.1° replaced a clean right
+    pulmonary artery line with a 171° hairpin.
+- **Result:** 9 links keep the field line (superior vena cava, both parts of the inferior vena cava, both pulmonary
+  arteries, the two left pulmonary veins, the aortic arch and the descending aorta); 13 use the join path (both right
+  atrium pairs, right ventricle, pulmonary trunk twice, both right pulmonary veins, the left atrium four times, left
+  ventricle, ascending aorta). **All 22 have every inner point inside the body.**
+- **Largest turns between 5 mm steps:** 90° (right atrium from the inferior vena cava), 63° (left atrium from the right
+  inferior vein), 60° (right pulmonary artery). The digestive item's worst was 109°.
+- **Limits.**
+  - A join path says where the blood goes in and out of a chamber, not how it swirls inside. Chambers score F1 for
+    behaviour on the path, as the small intestine does, and the item's notes say so.
+  - The path ends are the opening centroids, on the surface plane, and are not checked for being inside, as in C5.
+  - The path was checked only for being inside the body, not for staying clear of the valves or the septum.
