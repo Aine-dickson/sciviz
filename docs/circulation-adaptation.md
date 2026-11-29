@@ -349,3 +349,17 @@ fallback in D2 and record that.
   left lung looks large beside the heart because both lungs are drawn near full capacity; the labels' leader lines cross the
   ribs.
 
+
+**Hand-test findings (2026-11-29):**
+
+- **A lung pokes out of the rib cage.** The user saw a see-through lung outline outside the chest. Measured on the fixture
+  (rough test: lung points beyond the ribs' lateral extent at the same height, 10 mm slices): the left lung has 928 of 3,097
+  points outside, worst 51 mm; the right 555 of 3,952, worst 18 mm. D2 pushes the lungs out of the ribs, heart and diaphragm but
+  never keeps them inside the chest wall. This changes D2 (add an inside-the-rib-cage constraint; it may not hold with the
+  shared scale of 1.22, which is also the cause of the 6.4 litre volume). **A design decision: needs Opus.**
+- **Jumpy rotation and breath.** The breath is smooth in the data (lung scale 0.770, 0.780, 0.806, ... 1.000 at 0.5 s steps,
+  a pose takes about 16 microseconds). The renderer sorted every translucent triangle on the CPU on each camera event, and
+  most of this scene is translucent. Fix in `svf-render`: the sort is now done once, just before a frame is drawn, and
+  with an index tie-break on an unstable sort. **Not yet timed or hand-checked**; the explorer exe was locked, so the release
+  binary was not rebuilt.
+- **Rest at time 0.** The settle moment was 0.1 s; it is now 1 ms, so the story starts at rest.

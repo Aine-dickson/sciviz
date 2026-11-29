@@ -181,6 +181,8 @@ pub struct SceneRenderer {
     /// Kept on the CPU so the translucent triangles can be sorted again when the camera moves.
     cpu_vertices: Vec<MeshVertex>,
     translucent_triangles: Vec<[u32; 3]>,
+    /// The translucent order is stale: it is redone once, just before drawing, however many camera or mesh changes came first.
+    sort_pending: bool,
     _depth_texture: wgpu::Texture,
     depth_view: wgpu::TextureView,
     /// Labels, key and caption drawn over the scene; see `docs/labels.md`.
@@ -225,7 +227,7 @@ impl SceneRenderer {
             bytemuck::bytes_of(&uniform),
         );
         self.camera = camera;
-        self.sort_translucent();
+        self.sort_pending = true;
         Ok(())
     }
 
@@ -624,11 +626,11 @@ impl SceneRenderer {
             translucent_index_count: index_sets.translucent_count,
             cpu_vertices: mesh_vertices,
             translucent_triangles: index_sets.translucent_triangles,
+            sort_pending: true,
             _depth_texture: depth_texture,
             depth_view,
             overlay,
         };
-        renderer.sort_translucent();
         Ok(renderer)
     }
 
@@ -700,7 +702,7 @@ impl SceneRenderer {
         self.translucent_triangles = index_sets.translucent_triangles;
         self.cpu_vertices = vertices;
         self.mesh_vertex_count = vertex_count;
-        self.sort_translucent();
+        self.sort_pending = true;
         Ok(())
     }
 
@@ -738,6 +740,9 @@ impl SceneRenderer {
 
     /// Draw the reference grid and axes, then present the frame.
     pub fn render(&mut self) -> Result<(), RenderError> {
+        if std::mem::take(&mut self.sort_pending) {
+            self.sort_translucent();
+        }
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -857,6 +862,9 @@ impl SceneRenderer {
             return Err(RenderError::CaptureFailed(format!(
                 "capture size {width}x{height} exceeds the GPU texture limit {limit}"
             )));
+        }
+        if std::mem::take(&mut self.sort_pending) {
+            self.sort_translucent();
         }
         let swap_channels = match self.config.format {
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
@@ -1203,9 +1211,10 @@ fn sort_translucent_indices(
         }
         (0..3).map(|a| (centre[a] - eye[a]).powi(2)).sum()
     };
-    let mut keyed: Vec<(f32, &[u32; 3])> = triangles.iter().map(|t| (distance(t), t)).collect();
-    keyed.sort_by(|a, b| b.0.total_cmp(&a.0));
-    keyed.into_iter().flat_map(|(_, t)| t.iter().copied()).collect()
+    // The position in the list breaks ties, so the unstable sort gives the same order every time.
+    let mut keyed: Vec<(f32, u32)> = triangles.iter().enumerate().map(|(i, t)| (distance(t), i as u32)).collect();
+    keyed.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+    keyed.into_iter().flat_map(|(_, i)| triangles[i as usize]).collect()
 }
 
 struct IndexSets {

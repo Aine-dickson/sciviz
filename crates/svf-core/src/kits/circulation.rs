@@ -50,7 +50,7 @@ const AIR_RADIUS_MM: f64 = 3.0;
 const LATERAL_MM: f64 = 2.5;
 const LUNG_AIR_COUNT: usize = 24;
 const LUNG_AIR_STEP_MM: f64 = 2.0;
-const SETTLE_S: f64 = 0.1;
+const SETTLE_S: f64 = 0.001;
 
 const POOR_TINT: (f64, f64, f64) = (0.30, 0.40, 0.85);
 const RICH_TINT: (f64, f64, f64) = (0.85, 0.22, 0.22);
