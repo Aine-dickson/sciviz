@@ -224,6 +224,17 @@ pub struct ScreenLabel {
     pub text: String,
     pub anchor: [f64; 2],
     pub side: Option<LabelSide>,
+    /// Set when something drawn is in front of the anchor: the leader is then dotted where the host says
+    /// it runs in front of the labelled part (see [`compose_overlay_with`]).
+    pub cover: Option<LabelCover>,
+}
+
+/// What the host needs to tell, per point of a leader, whether it runs in front of the labelled part.
+/// Opaque to the renderer: `tag` identifies the labelled part and `depth` is the anchor's distance from the eye.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LabelCover {
+    pub tag: usize,
+    pub depth: f64,
 }
 
 /// What one frame's overlay shows.
@@ -239,6 +250,30 @@ pub struct OverlayInput<'a> {
 const PANEL: [f32; 4] = [0.02, 0.03, 0.05, 0.80];
 const TEXT: [f32; 4] = [0.96, 0.96, 0.96, 1.0];
 const LEADER: [f32; 4] = [0.93, 0.93, 0.93, 0.95];
+/// The dotted part of a leader that runs in front of the labelled part.
+const LEADER_BEHIND: [f32; 4] = [0.93, 0.93, 0.93, 0.6];
+
+/// A leader from `a` to `b`. Where `in_front` says a stretch runs over something in front of the labelled
+/// part, that stretch is dotted and dimmer; the rest is solid. Sampled every ~10 px.
+fn push_leader(out: &mut Vec<OverlayVertex>, a: [f32; 2], b: [f32; 2], width: f32, scale: f32, in_front: &dyn Fn([f32; 2]) -> bool) {
+    let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+    let at = |t: f32| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+    let steps = ((length / (10.0 * scale).max(4.0)).ceil() as usize).max(1);
+    let (dash, period) = (width * 1.2, width * 3.4);
+    for k in 0..steps {
+        let (t0, t1) = (k as f32 / steps as f32, (k + 1) as f32 / steps as f32);
+        if !in_front(at((t0 + t1) / 2.0)) {
+            push_line(out, at(t0), at(t1), width, LEADER);
+            continue;
+        }
+        let run = (t1 - t0) * length;
+        let mut d = 0.0;
+        while d < run {
+            push_line(out, at(t0 + d / length), at(t0 + (d + dash).min(run) / length), width, LEADER_BEHIND);
+            d += period;
+        }
+    }
+}
 
 /// Where things were put, for tests and for hosts that want to know.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -255,6 +290,16 @@ pub struct OverlayPlacement {
 /// labels in two columns with leaders (layout from `svf-core`). Sizes scale
 /// with the target height (1200 px is the reference).
 pub fn compose_overlay(kit: &mut TextKit, input: &OverlayInput<'_>) -> (Overlay, OverlayPlacement) {
+    compose_overlay_with(kit, input, &|_, _| false)
+}
+
+/// As [`compose_overlay`]. For a label with a `cover`, `in_front(label, pixel)` says whether the leader at
+/// that pixel runs in front of the labelled part; those stretches are dotted.
+pub fn compose_overlay_with(
+    kit: &mut TextKit,
+    input: &OverlayInput<'_>,
+    in_front: &dyn Fn(&ScreenLabel, [f64; 2]) -> bool,
+) -> (Overlay, OverlayPlacement) {
     let [width, height] = [input.size[0] as f32, input.size[1] as f32];
     let s = (height / 1200.0).clamp(0.5, 2.0);
     let (margin, pad, gap) = (16.0 * s, 8.0 * s, 6.0 * s);
@@ -319,7 +364,13 @@ pub fn compose_overlay(kit: &mut TextKit, input: &OverlayInput<'_>) -> (Overlay,
     for placed in layout_labels(&frame, &requests) {
         let rect = placed.rect.map(|v| v as f32);
         let [a, b] = placed.leader.map(|p| [p[0] as f32, p[1] as f32]);
-        push_line(&mut out, a, b, (2.0 * s).max(1.0), LEADER);
+        let label = &input.labels[placed.request];
+        let width = (2.0 * s).max(1.0);
+        if label.cover.is_some() {
+            push_leader(&mut out, a, b, width, s, &|p| in_front(label, [f64::from(p[0]), f64::from(p[1])]));
+        } else {
+            push_line(&mut out, a, b, width, LEADER);
+        }
         let dot = (6.0 * s).round();
         push_rect(&mut out, [a[0] - dot / 2.0, a[1] - dot / 2.0, dot, dot], LEADER);
         push_rect(&mut out, rect, PANEL);
@@ -334,6 +385,23 @@ pub fn compose_overlay(kit: &mut TextKit, input: &OverlayInput<'_>) -> (Overlay,
 mod tests {
     use super::{compose_overlay, OverlayInput, ScreenLabel, TextKit, ATLAS_SIZE};
     use svf_core::structure_labels::KeyEntry;
+
+    #[test]
+    fn a_covered_label_has_a_dotted_leader_only_where_the_host_says_it_is_in_front() {
+        use super::{compose_overlay_with, LabelCover};
+        let mut kit = TextKit::new();
+        let covered = ScreenLabel { text: "Back".to_owned(), anchor: [800.0, 600.0], side: None, cover: Some(LabelCover { tag: 0, depth: 10.0 }) };
+        fn input(l: &ScreenLabel) -> OverlayInput<'_> {
+            OverlayInput { size: [1600.0, 1200.0], caption: None, key: &[], labels: std::slice::from_ref(l) }
+        }
+        let visible = ScreenLabel { cover: None, ..covered.clone() };
+        let plain = compose_overlay_with(&mut kit, &input(&visible), &|_, _| false).0.vertices.len();
+        let solid = compose_overlay_with(&mut kit, &input(&covered), &|_, _| false).0.vertices.len();
+        let dotted = compose_overlay_with(&mut kit, &input(&covered), &|_, _| true).0.vertices.len();
+        assert!(dotted > plain, "a dotted leader is made of many short dashes ({dotted} vs {plain})");
+        let always = compose_overlay_with(&mut kit, &input(&visible), &|_, _| true).0.vertices.len();
+        assert_eq!(always, plain, "a label with no cover keeps one solid leader whatever the host says");
+    }
 
     #[test]
     fn every_character_in_every_fixture_has_a_glyph() {
@@ -400,9 +468,9 @@ mod tests {
             KeyEntry { colour: [0.6, 0.45, 0.9], text: "Sodium ion, Na⁺".to_owned() },
         ];
         let labels = [
-            ScreenLabel { text: "Switch".to_owned(), anchor: [300.0, 600.0], side: None },
-            ScreenLabel { text: "Lamp".to_owned(), anchor: [900.0, 300.0], side: None },
-            ScreenLabel { text: "Off screen".to_owned(), anchor: [-50.0, 300.0], side: None },
+            ScreenLabel { text: "Switch".to_owned(), anchor: [300.0, 600.0], side: None, cover: None },
+            ScreenLabel { text: "Lamp".to_owned(), anchor: [900.0, 300.0], side: None, cover: None },
+            ScreenLabel { text: "Off screen".to_owned(), anchor: [-50.0, 300.0], side: None, cover: None },
         ];
         let caption = "Close the switch. The lever touches the contact and the loop is complete.";
         let input = OverlayInput { size: [1600.0, 1200.0], caption: Some(caption), key: &key, labels: &labels };

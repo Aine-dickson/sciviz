@@ -54,6 +54,13 @@ Core stays graphics-free: it never measures or rasterises text. The host passes 
   - its anchor is hidden behind another opaque part. This is one ray test from the camera to the anchor,
     reusing the Explorer's picking. Translucent parts do not hide anchors, so labels inside the beaker, the
     lamp glass or a faded lattice still show.
+- **Depth cue (decided 2026-11-28, user-tested on the digestive item):** when a see-through part is in front of
+  the anchor, the label stays but its leader is dotted and dimmer wherever it runs over something nearer the eye
+  than the anchor. A visible anchor keeps a solid leader, so rotating the part into view makes the line solid.
+  The Explorer marks such a label with `ScreenLabel::cover` and answers the per-point question
+  (`StructureScene::leader_runs_in_front`); `svf-render` only draws (`compose_overlay_with`).
+  Known limit: a part enclosed by glass (the filament) also gets a dotted stretch across the glass. A
+  crossing-count test (odd = inside the cover) would fix it; not built.
 
 ## 5. Layout: the textbook callout columns (core, pure, tested)
 

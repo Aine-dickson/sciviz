@@ -81,7 +81,8 @@ item's appearance to F1 at once. No item has material cues (F2).
 | Plant cell | organelles | F0 | – | smooth organic shapes; no audited micrograph-derived source |
 | Breathing | ribs, diaphragm, lungs, airways | F0 (7 ribs, not 12 pairs) | F0 (hand-timed; rate is a rounded textbook range) | hinge for ribs (C2); CT segmentation (TotalSegmentator, C5) |
 | Gas exchange | air sac, capillary, gases, blood | F0, not to scale | F0 | a stated diffusion model (F2) |
-| Digestive system | mouth to large intestine | F0, not to scale, intestines short | F0 (hand-placed path points) | CT organs plus centrelines (C5) |
+| Digestive system (proof of concept) | mouth to large intestine | F0, not to scale, intestines short | F0 (hand-placed path points) | superseded by the row below |
+| Digestive tract (C5, `digestive.item.ron`) | oesophagus, stomach, duodenum, six small-intestine sections, caecum, appendix, colon, rectum | F3 (BodyParts3D, one adult male; closed volume 0.5 to 4.8 % above the files' stated volumes; mesh reduced by 99 %) | F1 (food moves along stored centrelines through adjacent organs only, by a kit rule; the speed is chosen) | outer walls only, so no lumen, folds or villi; the small intestine's path is 1.3 m through the joins of the data's lumps; no liver, pancreas or gall bladder |
 | Water reaction | molecules (H2, O2, H2O) | F2 (textbook bond lengths 0.74, 1.21, 0.96 Å and 104.5°, tested) | F0 (not the mechanism; stated) | atoms drawn as small balls (stated); molecule bridge from `chemistry.rs` (C4); mechanism stays F0 by choice |
 | Bar magnet | magnet body | F0 (two tubes) | – | real magnet dimensions (F2 form) |
 | Bar magnet | field lines, compasses | – | F2 (computed from a stated two-point-pole model) | point poles are a crude model; the target is the analytic cuboid field (section 7); compass timing is hand-chosen (F0) |

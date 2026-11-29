@@ -81,8 +81,14 @@ Fields of a beat (all but `say` are optional):
 **Timing (convention rule 6).** A beat lasts `max(3 s, words / 2.5 per second, the longest verb + 1 s)`, rounded up to 0.5 s.
 `hold_s` replaces this. The compiler, not the author, writes every `for_s` and `at_s`.
 
-**Objects.** `objects` holds one enum, `Object`, with a variant for each kit object: `Cell`, `Switch`, `Lamp` and `Loop` today.
-C4 adds chemistry variants to the same enum. An object's `id` follows rule 1 (lowercase, hyphens, no dots).
+**Objects.** `objects` holds one enum, `Object`, with a variant for each kit object: `Cell`, `Switch`, `Lamp` and `Loop` for
+the circuit, `Reaction` and `Crystal` for chemistry (C4), and `Tract` for biology (C5). An object's `id` follows rule 1
+(lowercase, hyphens, no dots).
+
+**Files.** An item that names files (the biology kit's tract file and its mesh container) is compiled with
+`compile_str_with(text, &reader)`. The reader turns a plain file name into bytes, so `svf-core` does no file IO. The Explorer
+and the `compile_item` example read next to the item. `compile_str` is the same with a reader that refuses every name, so a
+circuit or chemistry item needs nothing.
 
 ## 4. Names
 
@@ -98,7 +104,8 @@ Unknown names are an error, and the error lists every name the item has. This ma
 missing label. The circuit's names are listed in section 6.
 
 Routing between named points is done by the kit that owns the route: the loop resolves its members' terminal points and
-routes the wires between them. A generic `Route(from: "a.x", to: "b.y")` waits for a second user, the digestive flow in C5.
+routes the wires between them. A generic `Route(from: "a.x", to: "b.y")` is still not needed: the digestive flow (C5) is the
+biology kit's own, along stored centrelines, not a route between points the author names (section 10).
 
 ## 5. How a kit states and tests its rules
 
@@ -252,3 +259,44 @@ and hydrogen join the key when the first water arrives.
 - Inner waters arrive along the leaving diagonal, so they pass close to the ion.
 - The dissolved sodium's label is hidden inside its water shell (the anchor is on the ion).
 - In the reaction the products sit to the right of the reactants, so the left of the picture is empty afterwards.
+
+## 10. The biology kit (C5)
+
+Design and data: `docs/digestive-adaptation.md`. Code: `svf_core::kits::biology`, reading a `svf_core::tract::TractFile`
+(written by `examples/digestive_adapt.rs`) and the `.svfmesh` container it names.
+
+**Objects and verbs.**
+
+| Object or verb | What the kit does |
+|---|---|
+| `Tract(id, file)` | Reads the tract file and its meshes, and makes a group part `id`, two groups (`small-intestine`, `large-intestine`) and a part for each organ, from its closed body, drawn see-through (opacity 0.35) so the food shows. Each organ has a description and a colour, and is a name with a label. The two groups' labels are anchored on the middle of one visible organ of their own, since the default anchor lies in another group's loops. |
+| `Flow(food, along: [organ ids])` | Moves `food` (`food`, `chyme` or `waste`) through the organs in `along`, each along its stored centreline at 60 mm/s: one organ's food starts when the last one's ends, and each organ is highlighted as the food enters it. The particles are labelled in the key. **Rule: `along` must list organs that follow one another on the tract.** A skipped organ, a reversed pair, an organ off the path (the appendix) or an unknown name is refused, naming the pair and the organ that does follow. |
+
+**Names.** Every organ id (`oesophagus`, `stomach`, `duodenum`, `proximal-jejunum` ... `distal-ileum`, `caecum`,
+`ascending-colon`, `transverse-colon`, `descending-colon`, `rectum`, `appendix`), the two groups, and the tract id.
+
+**Tests** (`crates/svf-core/tests/digestive_item.rs`, 8 tests; and `digestive_tract_fixture.rs`, 4):
+
+- every organ is a closed see-through mesh with a description, a label and a fidelity entry (F3 form, F1 behaviour, F1
+  appearance);
+- each flow follows its organ's stored centreline for length over speed, and one organ's food starts as the last ends;
+- at every 0.2 s the food is inside its pipe (within 2.5 mm of the centreline), in at most two organs, and the organs come
+  in path order, each once;
+- the key names the food, and organs light up as it passes;
+- skipping, reversing and misnaming are refused with the names; missing files are named; kits cannot be mixed.
+
+The rule tests were checked by breaking the rule in the kit (no adjacency check; no highlight; all organs starting at once):
+each break fails the tests that should catch it.
+
+**Result.** `fixtures/items/digestive.item.ron`: 9 beats, 100 s, 45 lines, against the 114-line proof of concept
+`fixtures/structures/digestive-system.ron` (11 hand-placed flows and 2 spreads). Evidence: `docs/evidence/c5-digestive/`.
+
+**Known limits.**
+
+- The organs are one adult male's, outer walls only: no lumen, folds or villi.
+- Food rides the centreline and wraps inside each organ (a lap per organ), so it is a stream, not one lump of food.
+- The small intestine's path is 1.3 m, through the joins of the data's lumps. It is not the real tube (section 4 of
+  `docs/digestive-adaptation.md`).
+- Time is shown at 60 mm/s for every organ; real transit takes hours. A caption says so.
+- In a front view the rectum lies behind the ileum coils, so its label dot sits over them. Rotate to see it.
+- No liver, pancreas or gall bladder, which add bile and pancreatic juice. The caption names them; they are not drawn.
