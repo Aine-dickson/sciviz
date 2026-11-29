@@ -8,14 +8,16 @@ use std::{fs, path::PathBuf};
 use svf_core::{
     camera::Camera3,
     geometry::TriangleMesh3,
-    ray::{intersect_mesh, Ray3},
+    ray::{intersect_mesh, Ray3, RayHit3},
     spatial::{WorldPoint3, WorldVector3},
     structure::{Structure, StructureGeometry},
-    structure_animation::Pose,
+    structure_animation::{PartMatrix, Pose, IDENTITY_MATRIX},
     structure_labels::{KeyEntry, PartLabel},
+    structure_particles::particle_mesh,
     structure_section::{section_geometry, SectionPlane},
 };
 use svf_render::overlay::{LabelCover, ScreenLabel};
+use svf_render::PartDraw;
 
 use crate::{
     camera_setup::{apply_camera_setup, CameraSetup},
@@ -243,7 +245,10 @@ fn view_state(structure: &Structure, index: usize) -> ViewState {
 pub struct StructureScene {
     pub structure: Structure,
     pub camera: Camera3,
-    geometry: StructureGeometry,
+    /// Every part's authored geometry, built once: what the renderer's part path keeps on the GPU.
+    full: StructureGeometry,
+    /// For each part with geometry, its range in `full`.
+    full_range: std::collections::HashMap<usize, usize>,
     /// The camera fitted to the whole structure; views are relative to it.
     fitted: Camera3,
     isolated: Option<usize>,
@@ -263,8 +268,30 @@ pub struct StructureScene {
     /// list it was built for; rebuilt only when that list changes.
     unposed: StructureGeometry,
     unposed_key: Vec<usize>,
-    /// Colour and opacity of every vertex of the displayed mesh.
-    rgba: Vec<[f64; 4]>,
+    /// The pose at the current time (with a timeline loaded), and each range of `unposed` moved by it.
+    pose: Option<Pose>,
+    matrices: Vec<PartMatrix>,
+    /// With a section: the posed and cut geometry and the colour and opacity of each of its vertices. Without one,
+    /// nothing is cut and the picture is `unposed` moved by `matrices` (see [`Self::part_frame`]).
+    cut: Option<(StructureGeometry, Vec<[f64; 4]>)>,
+    /// The posed geometry with its particles and colours, built only when asked for (`mesh`, `rgba`).
+    posed: std::cell::OnceCell<(StructureGeometry, Vec<[f64; 4]>)>,
+}
+
+/// One frame of the structure for the renderer's part path: where each visible part is and how it looks, and the
+/// particles as a mesh with a colour per vertex.
+pub struct PartFrame {
+    pub draws: Vec<PartDraw>,
+    pub particles: Option<(TriangleMesh3, Vec<[f64; 3]>)>,
+}
+
+/// Colour and opacity of every vertex of `geometry`: the opacity is the pose's for each part, or the authored one.
+fn rgba_of(geometry: &StructureGeometry, structure: &Structure, pose: Option<&Pose>) -> Vec<[f64; 4]> {
+    let parts = structure.parts();
+    geometry.rgba_with(|part| match pose {
+        Some(pose) => pose.parts.get(part).map_or(parts[part].opacity(), |p| p.opacity),
+        None => parts[part].opacity(),
+    })
 }
 
 /// Everything a named view sets besides the camera.
@@ -374,10 +401,11 @@ impl StructureScene {
             None => (Vec::new(), 0, None),
             Some(state) => (state.shown, state.peeled, state.section),
         };
+        let full_range = full.ranges().iter().enumerate().map(|(k, r)| (r.part_index, k)).collect();
         let mut scene = Self {
             structure,
             camera,
-            geometry: full.clone(),
+            full_range,
             fitted,
             isolated: None,
             peeled: 0,
@@ -390,7 +418,11 @@ impl StructureScene {
             playing: false,
             unposed: full.clone(),
             unposed_key: Vec::new(),
-            rgba: Vec::new(),
+            pose: None,
+            matrices: Vec::new(),
+            cut: None,
+            posed: std::cell::OnceCell::new(),
+            full,
         };
         let section = match view.section {
             Some((axis, offset)) => Some(SectionState { axis, offset, flipped: view.flip }),
@@ -457,32 +489,39 @@ impl StructureScene {
             Some(built)
         };
         let base = rebuilt.as_ref().unwrap_or(&self.unposed);
-        let mut geometry = match &pose {
-            Some(pose) => base.apply_pose(pose),
-            None => base.clone(),
-        };
-        if let Some(state) = section {
-            geometry = section_geometry(&geometry, &state.plane()?)
-                .map_err(|e| format!("cannot cut the structure: {e}"))?;
-            if geometry.mesh().indices().is_empty() {
-                return Err("the section would remove everything; move or flip the plane".to_owned());
+        // Without a section nothing is posed vertex by vertex: each part is moved by its map (the renderer's part path).
+        let cut = match section {
+            None => None,
+            Some(state) => {
+                let posed = match &pose {
+                    Some(pose) => base.apply_pose(pose),
+                    None => base.clone(),
+                };
+                let mut geometry = section_geometry(&posed, &state.plane()?)
+                    .map_err(|e| format!("cannot cut the structure: {e}"))?;
+                if geometry.mesh().indices().is_empty() {
+                    return Err("the section would remove everything; move or flip the plane".to_owned());
+                }
+                // Particles are drawn after any cut, so a section does not slice them.
+                if let Some(pose) = &pose {
+                    geometry = geometry.with_particles(&pose.particles);
+                }
+                let rgba = rgba_of(&geometry, &self.structure, pose.as_ref());
+                Some((geometry, rgba))
             }
-        }
-        // Particles are drawn after any cut, so a section does not slice them.
-        if let Some(pose) = &pose {
-            geometry = geometry.with_particles(&pose.particles);
-        }
-        let parts = self.structure.parts();
-        let rgba = geometry.rgba_with(|part| match &pose {
-            Some(pose) => pose.parts.get(part).map_or(parts[part].opacity(), |p| p.opacity),
-            None => parts[part].opacity(),
-        });
+        };
+        let matrices = match &pose {
+            Some(pose) => base.part_matrices(pose),
+            None => vec![IDENTITY_MATRIX; base.ranges().len()],
+        };
         if let Some(built) = rebuilt {
             self.unposed = built;
             self.unposed_key = visible;
         }
-        self.geometry = geometry;
-        self.rgba = rgba;
+        self.pose = pose;
+        self.matrices = matrices;
+        self.cut = cut;
+        self.posed = std::cell::OnceCell::new();
         self.isolated = isolated;
         self.peeled = peeled;
         self.section = section;
@@ -638,8 +677,7 @@ impl StructureScene {
             if let Ok(ray) = camera.ray_from_viewport(pixel[0], pixel[1], size[0], size[1]) {
                 let to_anchor = WorldPoint3::new(anchor[0], anchor[1], anchor[2]).to_vector() - ray.origin().to_vector();
                 let anchor_distance = to_anchor.dot(ray.direction().to_vector());
-                if let Some(hit) = self.geometry.first_hit(&ray) {
-                    let blocker = self.geometry.part_of_triangle(hit.triangle_index());
+                if let Some((hit, blocker)) = self.hit(&ray) {
                     let covered = hit.distance() < anchor_distance * (1.0 - LABEL_OCCLUSION_TOLERANCE)
                         && blocker.is_some_and(|b| !within(b, label.part));
                     if covered && blocker.is_some_and(|b| opacity(b) >= 0.99) {
@@ -661,9 +699,9 @@ impl StructureScene {
     /// is another part, nearer the eye than the label's anchor.
     pub fn leader_runs_in_front(&self, camera: &Camera3, size: [u32; 2], cover: &LabelCover, at: [f64; 2]) -> bool {
         let Ok(ray) = camera.ray_from_viewport(at[0], at[1], size[0], size[1]) else { return false };
-        let Some(hit) = self.geometry.first_hit(&ray) else { return false };
+        let Some((hit, first)) = self.hit(&ray) else { return false };
         let parts = self.structure.parts();
-        let Some(first) = self.geometry.part_of_triangle(hit.triangle_index()) else { return false };
+        let Some(first) = first else { return false };
         let mut current = Some(first);
         while let Some(c) = current {
             if c == cover.tag {
@@ -675,7 +713,68 @@ impl StructureScene {
     }
 
     fn pose(&self) -> Option<svf_core::structure_animation::Pose> {
-        self.timeline.map(|i| self.structure.timelines()[i].pose_at(self.time))
+        self.pose.clone()
+    }
+
+    /// The nearest part surface along `ray` in the picture as shown, and the part it belongs to (`None` for a
+    /// particle): the cut geometry with a section, otherwise each part's authored mesh seen through its map.
+    fn hit(&self, ray: &Ray3) -> Option<(RayHit3, Option<usize>)> {
+        match &self.cut {
+            Some((geometry, _)) => geometry.first_hit(ray).map(|h| (h, geometry.part_of_triangle(h.triangle_index()))),
+            None => self.unposed.first_hit_posed(ray, &self.matrices).map(|h| (h, self.unposed.part_of_triangle(h.triangle_index()))),
+        }
+    }
+
+    /// The posed geometry (cut, with a section) with its particles, and each vertex's colour and opacity.
+    fn posed(&self) -> &(StructureGeometry, Vec<[f64; 4]>) {
+        if let Some(cut) = &self.cut {
+            return cut;
+        }
+        self.posed.get_or_init(|| {
+            let mut geometry = match &self.pose {
+                Some(pose) => self.unposed.apply_pose(pose),
+                None => self.unposed.clone(),
+            };
+            if let Some(pose) = &self.pose {
+                geometry = geometry.with_particles(&pose.particles);
+            }
+            let rgba = rgba_of(&geometry, &self.structure, self.pose.as_ref());
+            (geometry, rgba)
+        })
+    }
+
+    /// Every part's authored geometry, for the renderer's part path ([`svf_render::SceneRenderer::set_part_mesh`]).
+    pub fn full_geometry(&self) -> &StructureGeometry {
+        &self.full
+    }
+
+    /// This moment for the renderer's part path, or `None` with a section (the cut is drawn as one posed mesh then).
+    /// Each visible part is listed with its range in [`Self::full_geometry`], its map, the colour the pose shows (if it
+    /// changes the authored one) and its opacity, as the posed mesh would draw it.
+    pub fn part_frame(&self) -> Option<PartFrame> {
+        if self.cut.is_some() {
+            return None;
+        }
+        let parts = self.structure.parts();
+        let draws = self
+            .unposed
+            .ranges()
+            .iter()
+            .zip(&self.matrices)
+            .filter_map(|(r, m)| {
+                let range = *self.full_range.get(&r.part_index)?;
+                let part = &parts[r.part_index];
+                let posed = self.pose.as_ref().and_then(|p| p.parts.get(r.part_index));
+                Some(PartDraw {
+                    range,
+                    matrix: *m,
+                    colour: posed.and_then(|p| p.shown_colour(part.colour())),
+                    opacity: posed.map_or(part.opacity(), |p| p.opacity).clamp(0.0, 1.0),
+                })
+            })
+            .collect();
+        let particles = self.pose.as_ref().and_then(|p| particle_mesh(&p.particles));
+        Some(PartFrame { draws, particles })
     }
 
     /// `V`: apply the next named view (camera, parts shown, peel, section).
@@ -711,17 +810,18 @@ impl StructureScene {
             .collect()
     }
 
+    /// The picture as one posed mesh (built on first use after a change; the part path does not need it).
     pub fn mesh(&self) -> &TriangleMesh3 {
-        self.geometry.mesh()
+        self.posed().0.mesh()
     }
 
     pub fn colours(&self) -> &[[f64; 3]] {
-        self.geometry.colours()
+        self.posed().0.colours()
     }
 
-    /// Colour and opacity per vertex, for the renderer.
+    /// Colour and opacity per vertex of [`Self::mesh`], for the renderer.
     pub fn rgba(&self) -> &[[f64; 4]] {
-        &self.rgba
+        &self.posed().1
     }
 
     pub fn isolated(&self) -> Option<usize> {
@@ -781,15 +881,14 @@ impl StructureScene {
             self.structure.parts().len(),
             with_geometry,
             self.structure.layers().len(),
-            self.geometry.mesh().indices().len() / 3,
+            self.mesh().indices().len() / 3,
             self.structure.reference(),
         )
     }
 
     /// The part under the ray in the visible mesh, as a part index.
     pub fn pick(&self, ray: &Ray3) -> Option<usize> {
-        let hit = self.geometry.first_hit(ray)?;
-        self.geometry.part_of_triangle(hit.triangle_index())
+        self.hit(ray)?.1
     }
 
     /// Show only `part`. Errors if it has no geometry or is hidden by a peel;
@@ -910,7 +1009,7 @@ mod tests {
     const STEM: &str = include_str!("../../../fixtures/structures/dicot-stem.ron");
 
     /// The stem fixture without its own timelines, for tests that add their own.
-    fn plain_stem() -> String {
+    pub(super) fn plain_stem() -> String {
         let cut = STEM.find("
     // Timelines.").expect("the stem fixture marks where its timelines start");
         format!("{})", &STEM[..cut])
@@ -1133,7 +1232,7 @@ mod tests {
         let only = cockroach(Some("gut-only"), &CameraSetup::default(), &none).unwrap();
         let triangles = only.mesh().indices().len() / 3;
         let ids: std::collections::HashSet<_> = (0..triangles)
-            .filter_map(|t| only.geometry.part_of_triangle(t))
+            .filter_map(|t| only.posed().0.part_of_triangle(t))
             .map(|p| only.structure.parts()[p].id().to_owned())
             .collect();
         assert!(ids.contains("crop") && ids.contains("abdominal-sternites"), "{ids:?}");
@@ -1365,7 +1464,7 @@ mod tests {
         let skin = scene.structure.part_index("epidermis").unwrap();
         let alpha_of_skin = |scene: &StructureScene| {
             let triangle = (0..scene.mesh().indices().len() / 3)
-                .find(|&t| scene.geometry.part_of_triangle(t) == Some(skin))?;
+                .find(|&t| scene.posed().0.part_of_triangle(t) == Some(skin))?;
             Some(scene.rgba()[scene.mesh().indices()[triangle * 3] as usize][3])
         };
         assert_eq!(scene.rgba().len(), scene.mesh().vertices().len());
@@ -1415,9 +1514,62 @@ mod particle_scene_tests {
         assert_eq!(scene.colours().len(), scene.mesh().vertices().len());
         // A particle triangle belongs to no part, so a pick on it reports nothing.
         let last = scene.mesh().indices().len() / 3 - 1;
-        assert_eq!(scene.geometry.part_of_triangle(last), None);
+        assert_eq!(scene.posed().0.part_of_triangle(last), None);
         // Scrubbing back removes them again.
         scene.set_time(0.0).unwrap();
         assert_eq!(scene.mesh().indices().len() / 3, beaker_triangles);
+    }
+
+    /// The part path draws what the posed mesh draws: each visible part's authored vertices moved by its map land on
+    /// the posed vertices, with the posed colour and opacity; hidden parts are left out; particles come separately.
+    #[test]
+    fn the_part_frame_draws_what_the_posed_mesh_draws() {
+        let text = super::tests::plain_stem().trim_end().trim_end_matches(')').trim_end().trim_end_matches(',').to_owned()
+            + ", timelines: [Timeline(id: \"t\", name: \"T\", scenes: [Scene(id: \"s\", beats: [               Beat(id: \"a\", actions: [Move(part: \"pith\", by: (0.0, 3.0, 1.0), for_s: 2.0), Turn(part: \"cortex\", axis: (0.0, 0.0, 1.0), deg: 30.0, about: Some((1.0, 0.0, 0.0)), for_s: 2.0),                  Grow(part: \"cortex\", to: 1.3, for_s: 2.0), Fade(part: \"epidermis\", to: 0.4, for_s: 2.0), Highlight(part: \"pith\"),                  Flow(id: \"dots\", count: 4, path: [(0.0, 0.0, 0.0), (0.0, 40.0, 0.0)], speed: 10.0, lateral: 0.1, seed: 1, particle_radius: 0.5, colour: (0.2, 0.4, 1.0), for_s: 2.0)]),                Beat(id: \"b\", actions: [Hide(part: \"pith\"), Narrate(text: \"Gone\", for_s: 1.0)])])])])";
+        let structure = Structure::from_ron_str(&text).unwrap();
+        let mut scene = StructureScene::from_structure(structure, &CameraSetup::default(), &ViewOptions::default(), None).unwrap();
+        scene.next_timeline().unwrap();
+        for time in [0.0, 1.0, 2.0, 2.5] {
+            scene.set_time(time).unwrap();
+            let frame = scene.part_frame().expect("no section, so the part path draws");
+            let full = scene.full_geometry();
+            let (posed, rgba) = scene.posed();
+            let idx = full.mesh().indices();
+            for draw in &frame.draws {
+                let fr = full.ranges()[draw.range];
+                let pr = posed.ranges().iter().find(|r| r.part_index == fr.part_index).expect("a drawn part is in the posed mesh");
+                assert_eq!(fr.triangle_count, pr.triangle_count);
+                for k in 0..fr.triangle_count * 3 {
+                    let authored = full.mesh().vertices()[idx[fr.first_triangle * 3 + k] as usize].to_array();
+                    let target = posed.mesh().indices()[pr.first_triangle * 3 + k] as usize;
+                    let want = posed.mesh().vertices()[target].to_array();
+                    let got = svf_core::structure_animation::apply_matrix(&draw.matrix, authored);
+                    assert!((0..3).all(|a| (want[a] - got[a]).abs() < 1e-9), "at {time}: {want:?} vs {got:?}");
+                    let colour = draw.colour.unwrap_or(full.colours()[idx[fr.first_triangle * 3 + k] as usize]);
+                    assert_eq!(colour, posed.colours()[target], "at {time}");
+                    assert_eq!(draw.opacity, rgba[target][3], "at {time}");
+                }
+            }
+            // Every posed part is drawn, and nothing else.
+            assert_eq!(frame.draws.len(), posed.ranges().len(), "at {time}");
+            let part_triangles: usize = posed.ranges().iter().map(|r| r.triangle_count).sum();
+            let particle_triangles = frame.particles.as_ref().map_or(0, |(m, _)| m.indices().len() / 3);
+            assert_eq!(part_triangles + particle_triangles, posed.mesh().indices().len() / 3, "at {time}");
+        }
+        // Mid-way: the highlight is a colour, the fade an opacity below 1, and the dots are particles.
+        scene.set_time(1.0).unwrap();
+        let frame = scene.part_frame().unwrap();
+        let pith = scene.structure.part_index("pith").unwrap();
+        let skin = scene.structure.part_index("epidermis").unwrap();
+        let of = |part: usize| frame.draws.iter().find(|d| scene.full_geometry().ranges()[d.range].part_index == part).unwrap();
+        assert!(of(pith).colour.is_some());
+        assert!((of(skin).opacity - 0.7).abs() < 1e-9);
+        assert!(frame.particles.is_some());
+        // After the hide, the pith is not drawn.
+        scene.set_time(2.5).unwrap();
+        assert!(scene.part_frame().unwrap().draws.iter().all(|d| scene.full_geometry().ranges()[d.range].part_index != pith));
+        // A section is drawn as one cut mesh instead.
+        scene.cycle_section().unwrap();
+        assert!(scene.part_frame().is_none());
     }
 }

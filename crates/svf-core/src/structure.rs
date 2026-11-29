@@ -435,6 +435,113 @@ pub(crate) struct PartCache {
     pub(crate) used: Vec<Vec<u32>>,
     /// The box round each range's vertices (`lo`, `hi`); infinite for a range with no triangles.
     pub(crate) boxes: Vec<([f64; 3], [f64; 3])>,
+    /// Each range's tree of boxes for ray casts, built the first time a ray reaches that range.
+    pub(crate) trees: Vec<std::sync::OnceLock<RangeTree>>,
+}
+
+/// A bounding-volume tree over one range's triangles: each node holds a box; a leaf lists up to `LEAF` triangles.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RangeTree {
+    nodes: Vec<TreeNode>,
+    /// Triangle indices (in the whole mesh), in the order the leaves list them.
+    triangles: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TreeNode {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    /// A leaf: `count` triangles from `start` of `RangeTree::triangles`. Otherwise `count` is 0 and the children are
+    /// nodes `start` and `start + 1`.
+    start: u32,
+    count: u32,
+}
+
+impl RangeTree {
+    const LEAF: usize = 8;
+
+    fn build(mesh: &TriangleMesh3, first: usize, count: usize) -> Self {
+        let v = mesh.vertices();
+        let idx = mesh.indices();
+        let corners = |t: u32| [0, 1, 2].map(|k| v[idx[t as usize * 3 + k] as usize].to_array());
+        let mut items: Vec<(u32, [f64; 3])> = (first..first + count)
+            .map(|t| {
+                let c = corners(t as u32);
+                (t as u32, [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0))
+            })
+            .collect();
+        let mut nodes = vec![TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 }];
+        // (node, range of `items`) still to split.
+        let mut todo = vec![(0usize, 0usize, items.len())];
+        while let Some((node, a, b)) = todo.pop() {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            let mut clo = [f64::INFINITY; 3];
+            let mut chi = [f64::NEG_INFINITY; 3];
+            for (t, c) in &items[a..b] {
+                for p in corners(*t) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                for k in 0..3 {
+                    clo[k] = clo[k].min(c[k]);
+                    chi[k] = chi[k].max(c[k]);
+                }
+            }
+            nodes[node].lo = lo;
+            nodes[node].hi = hi;
+            if b - a <= Self::LEAF {
+                nodes[node].start = a as u32;
+                nodes[node].count = (b - a) as u32;
+                continue;
+            }
+            let axis = (0..3).max_by(|&i, &j| (chi[i] - clo[i]).total_cmp(&(chi[j] - clo[j]))).unwrap_or(0);
+            let mid = a + (b - a) / 2;
+            items[a..b].select_nth_unstable_by(mid - a, |x, y| x.1[axis].total_cmp(&y.1[axis]).then(x.0.cmp(&y.0)));
+            let left = nodes.len();
+            nodes.push(TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 });
+            nodes.push(TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 });
+            nodes[node].start = left as u32;
+            todo.push((left, a, mid));
+            todo.push((left + 1, mid, b));
+        }
+        Self { nodes, triangles: items.into_iter().map(|(t, _)| t).collect() }
+    }
+
+    /// The nearest hit in this range, the same as testing every triangle in order (on equal distances the triangle
+    /// that comes first in the mesh wins, as there).
+    fn first_hit(&self, ray: &crate::ray::Ray3, mesh: &TriangleMesh3) -> Option<crate::ray::RayHit3> {
+        let o = ray.origin().to_array();
+        let d = ray.direction().to_vector().to_array();
+        let v = mesh.vertices();
+        let idx = mesh.indices();
+        let mut best: Option<crate::ray::RayHit3> = None;
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop() {
+            let node = self.nodes[n];
+            let Some(entry) = ray_box_entry(o, d, node.lo, node.hi) else { continue };
+            if best.is_some_and(|b| entry > b.distance()) {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let corners = [0, 1, 2].map(|k| v[idx[t as usize * 3 + k] as usize]);
+                    if let Some(hit) = crate::ray::hit_triangle(ray, corners, t as usize) {
+                        let better = best.is_none_or(|b| hit.distance() < b.distance() || (hit.distance() == b.distance() && hit.triangle_index() < b.triangle_index()));
+                        if better {
+                            best = Some(hit);
+                        }
+                    }
+                }
+            } else {
+                stack.push(node.start as usize);
+                stack.push(node.start as usize + 1);
+            }
+        }
+        best
+    }
 }
 
 impl StructureGeometry {
@@ -458,14 +565,20 @@ impl StructureGeometry {
             if best.is_some_and(|b| entry > b.distance()) {
                 break;
             }
-            let r = &self.ranges[k];
-            if let Some(hit) = crate::ray::intersect_mesh_range(ray, &self.mesh, r.first_triangle, r.triangle_count) {
+            if let Some(hit) = self.range_hit(k, ray) {
                 if best.is_none_or(|b| hit.distance() < b.distance()) {
                     best = Some(hit);
                 }
             }
         }
         best
+    }
+
+    /// The nearest hit of `ray` on range `k`'s triangles, by its tree (built on first use).
+    pub(crate) fn range_hit(&self, k: usize, ray: &crate::ray::Ray3) -> Option<crate::ray::RayHit3> {
+        let r = &self.ranges[k];
+        let tree = self.cache().trees[k].get_or_init(|| RangeTree::build(&self.mesh, r.first_triangle, r.triangle_count));
+        tree.first_hit(ray, &self.mesh)
     }
 
     /// Each range's vertices and box (see [`PartCache`]).
@@ -491,7 +604,7 @@ impl StructureGeometry {
                 used_all.push(used);
                 boxes.push((lo, hi));
             }
-            PartCache { used: used_all, boxes }
+            PartCache { used: used_all, boxes, trees: (0..self.ranges.len()).map(|_| std::sync::OnceLock::new()).collect() }
         })
     }
 

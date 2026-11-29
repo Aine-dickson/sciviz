@@ -118,8 +118,6 @@ pub fn intersect_mesh(ray: &Ray3, mesh: &TriangleMesh3) -> Option<RayHit3> {
 /// still the index in the whole mesh.
 #[must_use]
 pub fn intersect_mesh_range(ray: &Ray3, mesh: &TriangleMesh3, first: usize, count: usize) -> Option<RayHit3> {
-    let origin = ray.origin().to_vector();
-    let direction = ray.direction().to_vector();
     let vertices = mesh.vertices();
     let mut nearest: Option<RayHit3> = None;
     // Index the range directly: `triangles().skip(first)` walked every triangle before it.
@@ -127,58 +125,52 @@ pub fn intersect_mesh_range(ray: &Ray3, mesh: &TriangleMesh3, first: usize, coun
     let indices = &mesh.indices()[(first.min(end)) * 3..end * 3];
 
     for (offset, t) in indices.chunks_exact(3).enumerate() {
-        let (ia, ib, ic) = (t[0], t[1], t[2]);
         let triangle_index = first + offset;
-        let a = vertices[ia as usize].to_vector();
-        let b = vertices[ib as usize].to_vector();
-        let c = vertices[ic as usize].to_vector();
-        let edge1 = b - a;
-        let edge2 = c - a;
-        let p = direction.cross(edge2);
-        let determinant = edge1.dot(p);
-        let scale = edge1.length() * edge2.length();
-        if !determinant.is_finite()
-            || !scale.is_finite()
-            || scale == 0.0
-            || determinant.abs() <= PARALLEL_EPSILON * scale
-        {
-            continue;
+        let corners = [t[0], t[1], t[2]].map(|i| vertices[i as usize]);
+        if let Some(hit) = hit_triangle(ray, corners, triangle_index) {
+            if nearest.is_none_or(|n| hit.distance < n.distance) {
+                nearest = Some(hit);
+            }
         }
-
-        let inverse_determinant = determinant.recip();
-        let from_a = origin - a;
-        let u = from_a.dot(p) * inverse_determinant;
-        if !u.is_finite() || u < -BARYCENTRIC_EPSILON || u > 1.0 + BARYCENTRIC_EPSILON {
-            continue;
-        }
-
-        let q = from_a.cross(edge1);
-        let v = direction.dot(q) * inverse_determinant;
-        if !v.is_finite() || v < -BARYCENTRIC_EPSILON || u + v > 1.0 + BARYCENTRIC_EPSILON {
-            continue;
-        }
-
-        let distance = edge2.dot(q) * inverse_determinant;
-        if !distance.is_finite()
-            || distance < 0.0
-            || nearest.is_some_and(|hit| distance >= hit.distance)
-        {
-            continue;
-        }
-
-        let position = ray.point_at(distance);
-        if !position.to_vector().is_finite() {
-            continue;
-        }
-        let weights = [1.0 - u - v, u, v];
-        nearest = Some(RayHit3 {
-            distance,
-            position,
-            triangle_index,
-            barycentric: weights,
-        });
     }
     nearest
+}
+
+/// The two-sided hit of `ray` on one triangle (`corners` in stored order), as [`intersect_mesh_range`] tests each:
+/// `None` for a miss, a degenerate or near-parallel triangle, or a hit behind the origin.
+#[must_use]
+pub(crate) fn hit_triangle(ray: &Ray3, corners: [WorldPoint3; 3], triangle_index: usize) -> Option<RayHit3> {
+    let origin = ray.origin().to_vector();
+    let direction = ray.direction().to_vector();
+    let [a, b, c] = corners.map(|p| p.to_vector());
+    let edge1 = b - a;
+    let edge2 = c - a;
+    let p = direction.cross(edge2);
+    let determinant = edge1.dot(p);
+    let scale = edge1.length() * edge2.length();
+    if !determinant.is_finite() || !scale.is_finite() || scale == 0.0 || determinant.abs() <= PARALLEL_EPSILON * scale {
+        return None;
+    }
+    let inverse_determinant = determinant.recip();
+    let from_a = origin - a;
+    let u = from_a.dot(p) * inverse_determinant;
+    if !u.is_finite() || u < -BARYCENTRIC_EPSILON || u > 1.0 + BARYCENTRIC_EPSILON {
+        return None;
+    }
+    let q = from_a.cross(edge1);
+    let v = direction.dot(q) * inverse_determinant;
+    if !v.is_finite() || v < -BARYCENTRIC_EPSILON || u + v > 1.0 + BARYCENTRIC_EPSILON {
+        return None;
+    }
+    let distance = edge2.dot(q) * inverse_determinant;
+    if !distance.is_finite() || distance < 0.0 {
+        return None;
+    }
+    let position = ray.point_at(distance);
+    if !position.to_vector().is_finite() {
+        return None;
+    }
+    Some(RayHit3 { distance, position, triangle_index, barycentric: [1.0 - u - v, u, v] })
 }
 
 #[cfg(test)]

@@ -248,6 +248,37 @@ fn icosahedron() -> [[f64; 3]; 12] {
     })
 }
 
+/// The particles alone, each a small closed 20-triangle sphere, with one colour per vertex: the triangles
+/// [`StructureGeometry::with_particles`] appends after the parts, in the same order. `None` when there are none.
+#[must_use]
+pub fn particle_mesh(groups: &[ParticleGroup]) -> Option<(TriangleMesh3, Vec<[f64; 3]>)> {
+    if groups.iter().all(|g| g.positions.is_empty()) {
+        return None;
+    }
+    let sphere = icosahedron();
+    let mut points: Vec<WorldPoint3> = Vec::new();
+    let mut indices: Vec<u32> = Vec::new();
+    let mut colours: Vec<[f64; 3]> = Vec::new();
+    for group in groups {
+        for centre in &group.positions {
+            #[allow(clippy::cast_possible_truncation)]
+            let base = points.len() as u32;
+            for v in &sphere {
+                points.push(WorldPoint3::new(
+                    centre[0] + v[0] * group.radius,
+                    centre[1] + v[1] * group.radius,
+                    centre[2] + v[2] * group.radius,
+                ));
+                colours.push(group.colour);
+            }
+            for f in &ICOSAHEDRON_FACES {
+                indices.extend(f.iter().map(|i| base + i));
+            }
+        }
+    }
+    Some((TriangleMesh3::new(points, indices).expect("particle spheres are finite closed meshes"), colours))
+}
+
 impl StructureGeometry {
     /// This geometry with every particle drawn as a small closed 20-triangle
     /// sphere, after the parts. The part ranges are unchanged, so a triangle

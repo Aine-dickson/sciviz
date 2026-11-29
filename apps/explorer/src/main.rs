@@ -444,13 +444,29 @@ impl Explorer {
         }
     }
 
-    /// Send the scene's current mesh (and optionally its camera) to the
+    /// Send the scene's current picture to the renderer: by the part path (the authored mesh stays on the GPU and
+    /// only each part's map, colour and opacity are sent), or, with a section, as one posed and cut mesh.
+    fn upload_structure(scene: &structure_view::StructureScene, renderer: &mut SceneRenderer) -> Result<(), svf_render::RenderError> {
+        match scene.part_frame() {
+            Some(frame) => {
+                if !renderer.part_path() {
+                    let full = scene.full_geometry();
+                    let ranges: Vec<(usize, usize)> = full.ranges().iter().map(|r| (r.first_triangle, r.triangle_count)).collect();
+                    renderer.set_part_mesh(full.mesh(), full.colours(), &ranges)?;
+                }
+                renderer.set_part_frame(&frame.draws, frame.particles.as_ref().map(|(mesh, colours)| (mesh, colours.as_slice())))
+            }
+            None => renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()),
+        }
+    }
+
+    /// Send the scene's current picture (and optionally its camera) to the
     /// renderer and refresh the title. Returns false if the renderer refused.
     fn push_structure(&mut self, with_camera: bool) -> bool {
         let (Some(scene), Some(renderer)) = (self.structure_scene.as_ref(), self.renderer.as_mut()) else {
             return false;
         };
-        if let Err(error) = renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()) {
+        if let Err(error) = Self::upload_structure(scene, renderer) {
             eprintln!("Cannot update the displayed structure: {error}");
             return false;
         }
@@ -599,7 +615,7 @@ impl Explorer {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        if let Err(error) = renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()) {
+        if let Err(error) = Self::upload_structure(scene, renderer) {
             eprintln!("Cannot update the displayed structure: {error}");
             return;
         }
@@ -884,6 +900,8 @@ impl ApplicationHandler for Explorer {
                         window.clone(), scene.mesh(), scene.rgba(),
                     ))?;
                     renderer.set_camera(scene.camera)?;
+                    // From here on the structure is drawn by the part path (unless a section cuts it).
+                    Self::upload_structure(scene, &mut renderer)?;
                     Ok(renderer)
                 }
                 ExplorerMode::Imported => {

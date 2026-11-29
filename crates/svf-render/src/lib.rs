@@ -11,6 +11,7 @@ use bytemuck::{Pod, Zeroable};
 
 pub mod overlay;
 mod overlay_gpu;
+mod parts;
 use svf_core::{
     boundary_axial_glyphs::BoundaryAxialGlyphSet3,
     camera::{Camera3, LookAtCamera, PerspectiveProjection, Projection3},
@@ -120,6 +121,53 @@ struct MeshVertex {
     normal: [f32; 3],
 }
 
+/// A vertex of the part path: as [`MeshVertex`], with the index of its part's entry in the part table.
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct PartVertex {
+    position: [f32; 3],
+    color: [f32; 4],
+    normal: [f32; 3],
+    part: u32,
+}
+
+/// One part's look for a frame of the part path (see [`SceneRenderer::set_part_frame`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartDraw {
+    /// Which of the ranges given to [`SceneRenderer::set_part_mesh`] this is.
+    pub range: usize,
+    /// Where the part's authored vertices go: a 3x4 affine map, as rows.
+    pub matrix: [[f64; 4]; 3],
+    /// A colour (sRGB display values, 0 to 1) that replaces the part's own, or `None` to keep it.
+    pub colour: Option<[f64; 3]>,
+    /// 0 to 1; below 1 the part is drawn see-through, sorted with the other see-through triangles.
+    pub opacity: f64,
+}
+
+/// The GPU side of the part path: the authored mesh, uploaded once, and what each frame draws of it.
+struct PartMode {
+    vertex_buffer: wgpu::Buffer,
+    /// Every triangle of the authored mesh in order; opaque parts are drawn as runs of it.
+    index_buffer: wgpu::Buffer,
+    /// The same indices on the CPU, to build the sorted see-through list.
+    indices: Vec<u32>,
+    /// `(first triangle, triangle count)` of each range.
+    ranges: Vec<(u32, u32)>,
+    /// Each triangle's centroid in the authored mesh.
+    centroids: Vec<[f32; 3]>,
+    table: wgpu::Buffer,
+    bind_group: wgpu::BindGroup,
+    /// This frame's parts: per range its packed state, or `None` when it is not drawn.
+    states: Vec<Option<parts::PartGpu>>,
+    opaque_runs: Vec<(u32, u32)>,
+    /// The see-through ranges in triangle order, with their packed state, as last sorted.
+    translucent_ranges: Vec<usize>,
+    translucent_buffer: wgpu::Buffer,
+    translucent_count: u32,
+    particles: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
+    sort_pending: bool,
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct CameraUniform {
@@ -187,6 +235,11 @@ pub struct SceneRenderer {
     depth_view: wgpu::TextureView,
     /// Labels, key and caption drawn over the scene; see `docs/labels.md`.
     overlay: overlay_gpu::OverlayRenderer,
+    part_bind_group_layout: wgpu::BindGroupLayout,
+    part_pipeline: wgpu::RenderPipeline,
+    part_translucent_pipeline: wgpu::RenderPipeline,
+    /// When set, the structure is drawn by the part path instead of the whole-mesh buffers.
+    part: Option<PartMode>,
 }
 
 impl SceneRenderer {
@@ -228,6 +281,9 @@ impl SceneRenderer {
         );
         self.camera = camera;
         self.sort_pending = true;
+        if let Some(part) = self.part.as_mut() {
+            part.sort_pending = true;
+        }
         Ok(())
     }
 
@@ -572,6 +628,68 @@ impl SceneRenderer {
             cache: None,
         });
 
+        // The part path: the same fragment shader, a vertex shader that moves each vertex by its part's map.
+        let part_bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("svf-part-table-layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: NonZeroU64::new(size_of::<parts::PartGpu>() as u64),
+                },
+                count: None,
+            }],
+        });
+        let part_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("svf-part-pipeline-layout"),
+            bind_group_layouts: &[Some(&camera_bind_group_layout), Some(&part_bind_group_layout)],
+            immediate_size: 0,
+        });
+        let part_source = format!("{}\n{}", include_str!("mesh.wgsl"), include_str!("mesh_parts.wgsl"));
+        let part_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("svf-part-mesh-shader"),
+            source: wgpu::ShaderSource::Wgsl(part_source.into()),
+        });
+        const PART_ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+            wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4, 2 => Float32x3, 3 => Uint32];
+        let part_layout = wgpu::VertexBufferLayout {
+            array_stride: size_of::<PartVertex>() as wgpu::BufferAddress,
+            step_mode: wgpu::VertexStepMode::Vertex,
+            attributes: &PART_ATTRIBUTES,
+        };
+        let part_buffers = [Some(part_layout)];
+        let part_pipeline_for = |label: &str, depth: wgpu::DepthStencilState, targets: &[Option<wgpu::ColorTargetState>]| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&part_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &part_shader,
+                    entry_point: Some("vs_parts"),
+                    compilation_options: Default::default(),
+                    buffers: &part_buffers,
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(depth),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &part_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets,
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let part_pipeline = part_pipeline_for("svf-part-mesh-pipeline", mesh_depth_state(), &color_targets);
+        let part_translucent_pipeline = part_pipeline_for("svf-part-translucent-pipeline", line_depth_state(), &translucent_targets);
+
         let mesh_vertex_count =
             u32::try_from(mesh_vertices.len()).map_err(|_| RenderError::MeshConversion)?;
         let mesh_vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -630,6 +748,10 @@ impl SceneRenderer {
             _depth_texture: depth_texture,
             depth_view,
             overlay,
+            part_bind_group_layout,
+            part_pipeline,
+            part_translucent_pipeline,
+            part: None,
         };
         Ok(renderer)
     }
@@ -703,7 +825,194 @@ impl SceneRenderer {
         self.cpu_vertices = vertices;
         self.mesh_vertex_count = vertex_count;
         self.sort_pending = true;
+        self.part = None;
         Ok(())
+    }
+
+    /// Start the part path with a structure's authored mesh: `colours` are sRGB display values per vertex and
+    /// `ranges` the `(first triangle, triangle count)` of each part. Smooth normals are worked out once, here. Nothing
+    /// is drawn until [`Self::set_part_frame`] says which parts show and where. A later
+    /// [`Self::replace_coloured_mesh_rgba`] leaves the part path. On error nothing changes.
+    pub fn set_part_mesh(&mut self, mesh: &TriangleMesh3, colours: &[[f64; 3]], ranges: &[(usize, usize)]) -> Result<(), RenderError> {
+        let triangles = mesh.indices().len() / 3;
+        if ranges.iter().any(|&(first, count)| first + count > triangles) {
+            return Err(RenderError::MeshConversion);
+        }
+        let opaque: Vec<[f64; 4]> = colours.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
+        let (vertices, indices) = convert_coloured_mesh_rgba(mesh, &opaque)?;
+        // The part of each source vertex, from the ranges (a vertex used by no range keeps the particle slot).
+        let mut part_of = vec![u32::try_from(ranges.len()).map_err(|_| RenderError::MeshConversion)?; vertices.len()];
+        for (k, &(first, count)) in ranges.iter().enumerate() {
+            for &i in &indices[first * 3..(first + count) * 3] {
+                part_of[i as usize] = k as u32;
+            }
+        }
+        let (smooth, smooth_indices) = with_smooth_normals_tracked(&vertices, &indices);
+        let part_vertices: Vec<PartVertex> = smooth
+            .iter()
+            .map(|(v, source)| PartVertex { position: v.position, color: v.color, normal: v.normal, part: part_of[*source] })
+            .collect();
+        if part_vertices.is_empty() || smooth_indices.is_empty() {
+            return Err(RenderError::MeshConversion);
+        }
+        let centroids: Vec<[f32; 3]> = smooth_indices
+            .chunks_exact(3)
+            .map(|t| {
+                let mut c = [0.0f32; 3];
+                for &i in t {
+                    for axis in 0..3 {
+                        c[axis] += part_vertices[i as usize].position[axis] / 3.0;
+                    }
+                }
+                c
+            })
+            .collect();
+        let vertex_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("svf-part-vertex-buffer"),
+            contents: bytemuck::cast_slice(&part_vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let index_buffer = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("svf-part-index-buffer"),
+            contents: bytemuck::cast_slice(&smooth_indices),
+            usage: wgpu::BufferUsages::INDEX,
+        });
+        let translucent_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("svf-part-translucent-index-buffer"),
+            size: (smooth_indices.len() * size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let table_entries = vec![parts::PartGpu::IDENTITY; ranges.len() + 1];
+        let table = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("svf-part-table"),
+            contents: bytemuck::cast_slice(&table_entries),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("svf-part-table-bind-group"),
+            layout: &self.part_bind_group_layout,
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: table.as_entire_binding() }],
+        });
+        let ranges = ranges
+            .iter()
+            .map(|&(first, count)| Ok((u32::try_from(first).map_err(|_| RenderError::MeshConversion)?, u32::try_from(count).map_err(|_| RenderError::MeshConversion)?)))
+            .collect::<Result<Vec<_>, RenderError>>()?;
+        self.part = Some(PartMode {
+            vertex_buffer,
+            index_buffer,
+            indices: smooth_indices,
+            states: vec![None; ranges.len()],
+            ranges,
+            centroids,
+            table,
+            bind_group,
+            opaque_runs: Vec::new(),
+            translucent_ranges: Vec::new(),
+            translucent_buffer,
+            translucent_count: 0,
+            particles: None,
+            sort_pending: true,
+        });
+        Ok(())
+    }
+
+    /// Whether the part path is drawing (see [`Self::set_part_mesh`]).
+    #[must_use]
+    pub const fn part_path(&self) -> bool {
+        self.part.is_some()
+    }
+
+    /// One frame of the part path: the parts to draw (any range not listed is hidden) and the particles, a mesh with
+    /// one sRGB colour per vertex drawn opaque after the parts. Only the small part table is written; the see-through
+    /// triangles are sorted again before the next draw only if a see-through part moved, changed or the camera moved.
+    pub fn set_part_frame(&mut self, draws: &[PartDraw], particles: Option<(&TriangleMesh3, &[[f64; 3]])>) -> Result<(), RenderError> {
+        let Some(part) = self.part.as_mut() else { return Err(RenderError::MeshConversion) };
+        let slot = part.ranges.len() as u32;
+        let mut states: Vec<Option<parts::PartGpu>> = vec![None; part.ranges.len()];
+        for d in draws {
+            if d.range >= part.ranges.len() || d.matrix.iter().flatten().any(|v| !v.is_finite()) || !(0.0..=1.0).contains(&d.opacity) {
+                return Err(RenderError::MeshConversion);
+            }
+            let colour = d.colour.map(|c| c.map(srgb_to_linear));
+            states[d.range] = Some(parts::PartGpu::new(&d.matrix, colour, d.opacity));
+        }
+        let see_through = |s: &Option<parts::PartGpu>| s.is_some_and(|g| g.opacity[0] < 1.0);
+        let translucent: Vec<usize> = (0..states.len()).filter(|&k| see_through(&states[k])).collect();
+        // Sort again only when what the sort reads changed: which ranges are see-through, or how they are placed.
+        let moved = translucent != part.translucent_ranges || translucent.iter().any(|&k| states[k].map(|g| (g.rows, g.opacity)) != part.states[k].map(|g| (g.rows, g.opacity)));
+        let opaque: Vec<(u32, u32)> = (0..states.len()).filter(|&k| states[k].is_some() && !see_through(&states[k])).map(|k| part.ranges[k]).collect();
+        part.opaque_runs = parts::index_runs(&opaque);
+        part.translucent_ranges = translucent;
+        if moved {
+            part.sort_pending = true;
+        }
+        let mut table: Vec<parts::PartGpu> = states.iter().map(|s| s.unwrap_or(parts::PartGpu::IDENTITY)).collect();
+        table.push(parts::PartGpu::IDENTITY);
+        self.queue.write_buffer(&part.table, 0, bytemuck::cast_slice(&table));
+        part.states = states;
+        part.particles = match particles {
+            None => None,
+            Some((mesh, colours)) => {
+                let rgba: Vec<[f64; 4]> = colours.iter().map(|c| [c[0], c[1], c[2], 1.0]).collect();
+                let (vertices, indices) = convert_coloured_mesh_rgba(mesh, &rgba)?;
+                let (vertices, indices) = with_smooth_normals(&vertices, &indices);
+                if indices.is_empty() {
+                    None
+                } else {
+                    let vertices: Vec<PartVertex> = vertices.iter().map(|v| PartVertex { position: v.position, color: v.color, normal: v.normal, part: slot }).collect();
+                    let vb = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("svf-particle-vertex-buffer"),
+                        contents: bytemuck::cast_slice(&vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    });
+                    let ib = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("svf-particle-index-buffer"),
+                        contents: bytemuck::cast_slice(&indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    });
+                    Some((vb, ib, u32::try_from(indices.len()).map_err(|_| RenderError::MeshConversion)?))
+                }
+            }
+        };
+        Ok(())
+    }
+
+    /// Order the part path's see-through triangles farthest from the eye first, if anything they depend on changed.
+    fn sort_part_translucent(&mut self) {
+        let eye = self.camera.look_at().position().to_array();
+        let eye = [eye[0] as f32, eye[1] as f32, eye[2] as f32];
+        let Some(part) = self.part.as_mut() else { return };
+        if !std::mem::take(&mut part.sort_pending) {
+            return;
+        }
+        let mut keys: Vec<f32> = Vec::new();
+        let mut triangles: Vec<u32> = Vec::new();
+        for &k in &part.translucent_ranges {
+            let Some(state) = part.states[k] else { continue };
+            let (first, count) = part.ranges[k];
+            let m = state.rows;
+            for t in first..first + count {
+                let c = part.centroids[t as usize];
+                let mut d = 0.0f32;
+                for axis in 0..3 {
+                    let w = m[axis][0] * c[0] + m[axis][1] * c[1] + m[axis][2] * c[2] + m[axis][3];
+                    d += (w - eye[axis]) * (w - eye[axis]);
+                }
+                keys.push(d);
+                triangles.push(t);
+            }
+        }
+        let order = parts::far_first(&keys);
+        let mut sorted: Vec<u32> = Vec::with_capacity(order.len() * 3);
+        for i in order {
+            let t = triangles[i as usize] as usize;
+            sorted.extend_from_slice(&part.indices[t * 3..t * 3 + 3]);
+        }
+        part.translucent_count = sorted.len() as u32;
+        if !sorted.is_empty() {
+            self.queue.write_buffer(&part.translucent_buffer, 0, bytemuck::cast_slice(&sorted));
+        }
     }
 
     /// Reconfigure the surface and camera projection after a non-zero resize.
@@ -740,9 +1049,10 @@ impl SceneRenderer {
 
     /// Draw the reference grid and axes, then present the frame.
     pub fn render(&mut self) -> Result<(), RenderError> {
-        if std::mem::take(&mut self.sort_pending) {
+        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
             self.sort_translucent();
         }
+        self.sort_part_translucent();
         let frame = match self.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
@@ -816,7 +1126,23 @@ impl SceneRenderer {
             // With no opaque triangles (every part see-through and nothing else showing) the index buffer is
             // empty, and wgpu refuses a slice of an empty buffer: skip the draw, and the bindings with it.
             pass.set_bind_group(0, &self.camera_bind_group, &[]);
-            if self.mesh_index_count > 0 {
+            if let Some(part) = self.part.as_ref() {
+                // The part path, in the same order: opaque parts in triangle order, then the particles.
+                pass.set_pipeline(&self.part_pipeline);
+                pass.set_bind_group(1, &part.bind_group, &[]);
+                if !part.opaque_runs.is_empty() {
+                    pass.set_vertex_buffer(0, part.vertex_buffer.slice(..));
+                    pass.set_index_buffer(part.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    for &(first, count) in &part.opaque_runs {
+                        pass.draw_indexed(first..first + count, 0, 0..1);
+                    }
+                }
+                if let Some((vb, ib, count)) = part.particles.as_ref() {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*count, 0, 0..1);
+                }
+            } else if self.mesh_index_count > 0 {
                 pass.set_pipeline(&self.mesh_pipeline);
                 pass.set_vertex_buffer(0, self.mesh_vertex_buffer.slice(..));
                 pass.set_index_buffer(self.mesh_index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -832,7 +1158,15 @@ impl SceneRenderer {
 
             // Translucent triangles last, farthest first, over everything opaque
             // (including the reference lines, which they should tint).
-            if self.translucent_index_count > 0 {
+            if let Some(part) = self.part.as_ref() {
+                if part.translucent_count > 0 {
+                    pass.set_pipeline(&self.part_translucent_pipeline);
+                    pass.set_bind_group(1, &part.bind_group, &[]);
+                    pass.set_vertex_buffer(0, part.vertex_buffer.slice(..));
+                    pass.set_index_buffer(part.translucent_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..part.translucent_count, 0, 0..1);
+                }
+            } else if self.translucent_index_count > 0 {
                 pass.set_pipeline(&self.translucent_pipeline);
                 pass.set_vertex_buffer(0, self.mesh_vertex_buffer.slice(..));
                 pass.set_index_buffer(
@@ -863,9 +1197,10 @@ impl SceneRenderer {
                 "capture size {width}x{height} exceeds the GPU texture limit {limit}"
             )));
         }
-        if std::mem::take(&mut self.sort_pending) {
+        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
             self.sort_translucent();
         }
+        self.sort_part_translucent();
         let swap_channels = match self.config.format {
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
@@ -1046,6 +1381,12 @@ const CREASE_ANGLE_DEGREES: f32 = 40.0;
 /// out of every average. A vertex with no usable face keeps a zero normal.
 /// Colour and position are copied, so per-vertex colour and opacity survive.
 fn with_smooth_normals(vertices: &[MeshVertex], indices: &[u32]) -> (Vec<MeshVertex>, Vec<u32>) {
+    let (out, new_indices) = with_smooth_normals_tracked(vertices, indices);
+    (out.into_iter().map(|(v, _)| v).collect(), new_indices)
+}
+
+/// As [`with_smooth_normals`], with the source vertex each output vertex is a copy of.
+fn with_smooth_normals_tracked(vertices: &[MeshVertex], indices: &[u32]) -> (Vec<(MeshVertex, usize)>, Vec<u32>) {
     let triangle_count = indices.len() / 3;
     let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cross = |a: [f32; 3], b: [f32; 3]| {
@@ -1078,7 +1419,7 @@ fn with_smooth_normals(vertices: &[MeshVertex], indices: &[u32]) -> (Vec<MeshVer
         }
     }
     let crease_cos = CREASE_ANGLE_DEGREES.to_radians().cos();
-    let mut out: Vec<MeshVertex> = Vec::with_capacity(vertices.len());
+    let mut out: Vec<(MeshVertex, usize)> = Vec::with_capacity(vertices.len());
     // First copy of vertex v is its original slot; later copies are appended.
     let mut copy_of: Vec<Vec<(usize, u32)>> = vec![Vec::new(); vertices.len()]; // (cluster, new index)
     let mut new_indices = vec![0u32; indices.len()];
@@ -1108,7 +1449,7 @@ fn with_smooth_normals(vertices: &[MeshVertex], indices: &[u32]) -> (Vec<MeshVer
             } else {
                 [0.0; 3]
             };
-            MeshVertex { normal, ..*vertex }
+            (MeshVertex { normal, ..*vertex }, v)
         };
         if clusters.is_empty() {
             copy_of[v].push((0, out.len() as u32));

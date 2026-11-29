@@ -676,6 +676,19 @@ pub(crate) fn pose_point(point: [f64; 3], centre: [f64; 3], part: &PartPose) -> 
 /// How far a highlighted part's colour moves towards white.
 const HIGHLIGHT_LIGHTEN: f64 = 0.45;
 
+impl PartPose {
+    /// The colour the pose shows for a vertex whose authored colour is `authored`: the pose's own colour if it sets
+    /// one, lightened towards white when highlighted; `None` when the pose leaves the colour as authored.
+    #[must_use]
+    pub fn shown_colour(&self, authored: [f64; 3]) -> Option<[f64; 3]> {
+        if self.colour.is_none() && !self.highlighted {
+            return None;
+        }
+        let colour = self.colour.unwrap_or(authored);
+        Some(if self.highlighted { colour.map(|c| lerp(c, 1.0, HIGHLIGHT_LIGHTEN)) } else { colour })
+    }
+}
+
 impl StructureGeometry {
     /// The centre each range's part is scaled and turned about under `pose`, one per entry of [`Self::ranges`]: its own
     /// bounding-box centre or, for a part in a body (a `Grow` or `Turn` on a group), the centre of the bounding box of
@@ -748,8 +761,7 @@ impl StructureGeometry {
                 break;
             }
             let Ok(local) = crate::ray::Ray3::new(WorldPoint3::new(local_o[0], local_o[1], local_o[2]), crate::spatial::WorldVector3::new(unit[0], unit[1], unit[2])) else { continue };
-            let r = &self.ranges()[k];
-            if let Some(hit) = crate::ray::intersect_mesh_range(&local, self.mesh(), r.first_triangle, r.triangle_count) {
+            if let Some(hit) = self.range_hit(k, &local) {
                 let distance = hit.distance() / stretch;
                 if best.is_none_or(|b| distance < b.distance()) {
                     best = Some(hit.moved(distance, ray.point_at(distance)));
@@ -781,11 +793,8 @@ impl StructureGeometry {
             for &i in &cache.used[k] {
                 let i = i as usize;
                 points[i] = pose_point(points[i], centre, part);
-                if let Some(colour) = part.colour {
+                if let Some(colour) = part.shown_colour(colours[i]) {
                     colours[i] = colour;
-                }
-                if part.highlighted {
-                    colours[i] = colours[i].map(|c| lerp(c, 1.0, HIGHLIGHT_LIGHTEN));
                 }
             }
         }
