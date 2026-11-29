@@ -4,10 +4,13 @@
 //! Defaults: `datasets/bodyparts3d` (with `partof_element_parts.txt` and the elements unpacked into `circ-obj/`),
 //! `datasets/hra/lung-male-v1.4/obj` (written by `tools/dataset-audits/hra-lung/glb_to_obj.py`) and `datasets/circulation/fit`.
 //!
-//! Each lung is fitted on its own at the hilum, with one scale shared by both lungs and an orientation within
-//! `MAX_TURN_DEG` of the landmark fit of the bronchial trees. Then any lung vertex still inside a neighbouring organ is
-//! pushed out. The report goes to stdout and to `<out dir>/fit-report.txt`; the fitted segments are written as OBJ files.
-//! The tool exits non-zero, after writing the report, if a check in `CHECKS` fails.
+//! The chest wall (the rib cage, the thoracic vertebrae and the diaphragm, with the thoracic inlet capped) is closed into
+//! a cavity by the smallest ball that cannot pass between the ribs. Each lung is then fitted on its own at the hilum,
+//! with one scale shared by both lungs, a stretch along each axis, and an orientation within `MAX_TURN_DEG` of the
+//! landmark fit of the bronchial trees, towards filling its side of the cavity. Then any lung vertex still inside a
+//! neighbouring organ or outside the cavity is pushed in by a smooth field. The report goes to stdout and to
+//! `<out dir>/fit-report.txt`; the fitted segments are written as OBJ files. The tool exits non-zero, after writing the
+//! report, if a check fails. With `SVF_FIT_DUMP` set it also writes the grid and the lung points, for looking at them.
 
 use std::{collections::{BTreeMap, HashMap}, fmt::Write as _, fs, path::{Path, PathBuf}, process};
 
@@ -16,26 +19,57 @@ use svf_core::{centreline::winding_number, obj_import::{read_obj, ObjMesh}, regi
 /// Grid spacing for the obstacle, lung and hilum grids, in millimetres.
 const H: f64 = 2.0;
 const MAX_TURN_DEG: f64 = 10.0;
+/// The weights of the fit's cost (D2 as amended after the hand test). Overlap is the mean squared depth of the lung's
+/// vertices inside an organ or outside the chest wall; the anchors are the mean squared distance of the BodyParts3D hilum
+/// anchors to the HRA hilum; fill is the lung's volume against `FILL_SHARE` of the free space on its side of the chest;
+/// stretch is the sum of the squared logarithms of the lung's three axis factors. The weights were set by measuring
+/// (see the design's results): heavier anchors keep the hilum, heavier fill keeps the lungs from shrinking away from the wall.
+const W_OVERLAP: f64 = 20.0;
+const W_ANCHOR: f64 = 10.0;
+const W_FILL: f64 = 8000.0;
+const W_STRETCH: f64 = 20.0;
+const FILL_SHARE: f64 = 0.9;
+const STEP_FIRST: [f64; NP] = [0.05, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0, 0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0, 0.03, 0.03, 0.03];
+const STEP_FLOOR: [f64; NP] = [0.001, 0.0005, 0.0005, 0.0005, 0.25, 0.25, 0.25, 0.001, 0.001, 0.001, 0.0005, 0.0005, 0.0005, 0.25, 0.25, 0.25, 0.001, 0.001, 0.001];
 const FAR_SHARE: f64 = 0.85;
-const PUSH_RADIUS: f64 = 20.0;
-const PUSH_SIGMA: f64 = 8.0;
+/// The push smooths each vertex's move over its neighbours with a Gaussian of `PUSH_SIGMA`, out to `PUSH_RADIUS`, and
+/// takes a whole step a round (amended after the hand test: was 8 mm, 20 mm and half a step, with a vertex inside an
+/// organ taking its own move when larger; that rule turned faces over once the push had to move 20 mm).
+const PUSH_SIGMA: f64 = 14.0;
+const PUSH_RADIUS: f64 = 2.5 * PUSH_SIGMA;
 const PUSH_ROUNDS: usize = 120;
 const RESTARTS: usize = 12;
 
 /// The checks (D2 as amended in B2, see the design's results section).
+/// Amended again after the hand test (the chest wall), see the design's results: the push now also fits the lungs into
+/// this man's chest, so its moves are larger; a face turned over is the guard against distortion. One anchor, the end of
+/// the left inferior pulmonary vein, cannot be held within 7 mm without pushing the left lung out of the chest.
 const ANCHOR_MEDIAN_MAX_MM: f64 = 7.0;
-const PUSH_RMS_MAX_MM: f64 = 2.0;
-const PUSH_P99_MAX_MM: f64 = 5.0;
-const PUSH_MAX_MM: f64 = 15.0;
-const LUNG_VOLUME_CM3: (f64, f64) = (1500.0, 3500.0);
+const ANCHOR_EXCEPTION: (&str, f64) = ("pulmonary vein FMA49916", 25.0);
+const PUSH_RMS_MAX_MM: f64 = 10.0;
+const PUSH_P99_MAX_MM: f64 = 30.0;
+const PUSH_MAX_MM: f64 = 30.0;
+const LUNG_VOLUME_CM3: (f64, f64) = (750.0, 2000.0);
 const LUNG_GAP_MIN_MM: f64 = 10.0;
 
 /// Organs the lungs must stay out of (FMA concept ids).
-const OBSTACLES: [(&str, &str); 10] = [
+const OBSTACLES: [(&str, &str); 11] = [
     ("heart", "FMA7088"), ("liver", "FMA7197"), ("diaphragm", "FMA13295"), ("ribs", "FMA7480"), ("aorta", "FMA3734"),
     ("oesophagus", "FMA7131"), ("trachea", "FMA7394"), ("superior vena cava", "FMA4720"), ("inferior vena cava", "FMA10951"),
-    ("pulmonary trunk", "FMA8612"),
+    ("pulmonary trunk", "FMA8612"), ("thoracic vertebrae", "FMA9140"),
 ];
+
+/// The chest wall (D2 as amended after the hand test): the rib cage (ribs, costal cartilages and sternum), the thoracic
+/// vertebral column and the diaphragm. The lungs must stay inside the space this wall encloses.
+const WALL: [&str; 3] = ["FMA7480", "FMA9140", "FMA13295"];
+/// The ring of the thoracic inlet, closed by a flat cap: the lung apex may not rise through it.
+const INLET: [&str; 6] = ["Left first rib", "Right first rib", "Left first costal cartilage", "Right first costal cartilage", "Manubrium", "First thoracic vertebra"];
+/// The ball radii tried for the chest cavity, in millimetres; the smallest that cannot pass through the wall is used.
+const BALL_RADII_MM: [f64; 12] = [4.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 32.0];
+/// Lung vertices allowed outside the chest cavity after the push (by the grid).
+const OUTSIDE_WALL_MAX: usize = 0;
+/// The share of a lung's faces the push may turn over (a fold).
+const TURNED_SHARE_MAX: f64 = 0.0;
 
 fn fail(message: impl std::fmt::Display) -> ! {
     eprintln!("circulation_adapt: {message}");
@@ -103,27 +137,163 @@ fn horn(src: &[P3], dst: &[P3]) -> (f64, M3) {
     (along / var, r)
 }
 
-/// The eigenvector of the largest eigenvalue of a symmetric 4 by 4 matrix, by cyclic Jacobi sweeps.
-fn top_eigenvector(mut a: [[f64; 4]; 4]) -> [f64; 4] {
-    let mut v = [[0.0; 4]; 4];
+/// The eigenvector of the largest eigenvalue of a symmetric N by N matrix, by cyclic Jacobi sweeps.
+fn top_eigenvector<const N: usize>(mut a: [[f64; N]; N]) -> [f64; N] {
+    let mut v = [[0.0; N]; N];
     for (i, row) in v.iter_mut().enumerate() { row[i] = 1.0; }
     for _ in 0..60 {
-        let off: f64 = (0..4).flat_map(|i| (0..4).map(move |j| (i, j))).filter(|(i, j)| i != j).map(|(i, j)| a[i][j] * a[i][j]).sum();
+        let off: f64 = (0..N).flat_map(|i| (0..N).map(move |j| (i, j))).filter(|(i, j)| i != j).map(|(i, j)| a[i][j] * a[i][j]).sum();
         if off < 1e-24 { break; }
-        for p in 0..3 {
-            for q in p + 1..4 {
+        for p in 0..N - 1 {
+            for q in p + 1..N {
                 if a[p][q].abs() < 1e-300 { continue; }
                 let theta = (a[q][q] - a[p][p]) / (2.0 * a[p][q]);
                 let t = theta.signum() / (theta.abs() + (theta * theta + 1.0).sqrt());
                 let (c, s) = (1.0 / (t * t + 1.0).sqrt(), t / (t * t + 1.0).sqrt());
-                for k in 0..4 { let (x, y) = (a[k][p], a[k][q]); a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
-                for k in 0..4 { let (x, y) = (a[p][k], a[q][k]); a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
-                for k in 0..4 { let (x, y) = (v[k][p], v[k][q]); v[k][p] = c * x - s * y; v[k][q] = s * x + c * y; }
+                for k in 0..N { let (x, y) = (a[k][p], a[k][q]); a[k][p] = c * x - s * y; a[k][q] = s * x + c * y; }
+                for k in 0..N { let (x, y) = (a[p][k], a[q][k]); a[p][k] = c * x - s * y; a[q][k] = s * x + c * y; }
+                for k in 0..N { let (x, y) = (v[k][p], v[k][q]); v[k][p] = c * x - s * y; v[k][q] = s * x + c * y; }
             }
         }
     }
-    let best = (0..4).max_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap_or(0);
-    [v[0][best], v[1][best], v[2][best], v[3][best]]
+    let best = (0..N).max_by(|&i, &j| a[i][i].total_cmp(&a[j][j])).unwrap_or(0);
+    let mut out = [0.0; N];
+    for (k, o) in out.iter_mut().enumerate() { *o = v[k][best]; }
+    out
+}
+
+// ------------------------------------------------------------------ the chest cavity
+
+/// Set every cell that a triangle of the mesh passes through (sampled at under half a cell), so that thin parts the
+/// parity fill misses still count.
+fn mark_surface(g: &Grid, points: &[P3], triangles: &[[u32; 3]], cells: &mut [bool]) {
+    for t in triangles {
+        let (a, b, c) = (points[t[0] as usize], points[t[1] as usize], points[t[2] as usize]);
+        let longest = dist(a, b).max(dist(b, c)).max(dist(c, a));
+        let n = ((longest / (0.4 * H)).ceil() as usize).max(1);
+        for i in 0..=n {
+            for j in 0..=n - i {
+                let (u, v) = (i as f64 / n as f64, j as f64 / n as f64);
+                let p = add(a, add(mul(sub(b, a), u), mul(sub(c, a), v)));
+                if (0..3).any(|k| p[k] < g.lo[k] || p[k] >= g.lo[k] + g.n[k] as f64 * H) { continue; }
+                let q = g.cell(p);
+                cells[g.index(q[0], q[1], q[2])] = true;
+            }
+        }
+    }
+}
+
+/// The convex hull of 2D points (Andrew's monotone chain), counter-clockwise.
+fn hull_2d(mut pts: Vec<[f64; 2]>) -> Vec<[f64; 2]> {
+    pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
+    pts.dedup();
+    if pts.len() < 3 { return pts; }
+    let cross = |o: [f64; 2], a: [f64; 2], b: [f64; 2]| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let mut lower: Vec<[f64; 2]> = Vec::new();
+    for &p in &pts { while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 { lower.pop(); } lower.push(p); }
+    let mut upper: Vec<[f64; 2]> = Vec::new();
+    for &p in pts.iter().rev() { while upper.len() >= 2 && cross(upper[upper.len() - 2], upper[upper.len() - 1], p) <= 0.0 { upper.pop(); } upper.push(p); }
+    lower.pop();
+    upper.pop();
+    lower.extend(upper);
+    lower
+}
+
+fn inside_hull(hull: &[[f64; 2]], p: [f64; 2]) -> bool {
+    (0..hull.len()).all(|i| {
+        let (a, b) = (hull[i], hull[(i + 1) % hull.len()]);
+        (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0]) >= 0.0
+    })
+}
+
+/// Set the cells of the grid's boundary-connected region of `open` (6-connected flood fill).
+fn flood_from_boundary(g: &Grid, open: &[bool]) -> Vec<bool> {
+    let mut reached = vec![false; g.len()];
+    let mut stack: Vec<[usize; 3]> = Vec::new();
+    for i in 0..g.n[0] { for j in 0..g.n[1] { for k in 0..g.n[2] {
+        let edge = i == 0 || j == 0 || k == 0 || i + 1 == g.n[0] || j + 1 == g.n[1] || k + 1 == g.n[2];
+        if edge && open[g.index(i, j, k)] && !reached[g.index(i, j, k)] { reached[g.index(i, j, k)] = true; stack.push([i, j, k]); }
+    } } }
+    while let Some(c) = stack.pop() {
+        for axis in 0..3 {
+            for step in [-1i64, 1] {
+                let mut n = c;
+                let m = n[axis] as i64 + step;
+                if m < 0 || m >= g.n[axis] as i64 { continue; }
+                n[axis] = m as usize;
+                let at = g.index(n[0], n[1], n[2]);
+                if open[at] && !reached[at] { reached[at] = true; stack.push(n); }
+            }
+        }
+    }
+    reached
+}
+
+/// The chest cavity: the space that a ball of the smallest radius that cannot pass out between the ribs can sweep
+/// inside the wall (a morphological opening of the inside), and what was measured on the way.
+struct Cavity { inside: Vec<bool>, radius: f64, wall_cells: usize }
+
+/// The wall is the rib cage, the vertebrae and the diaphragm, filled and with their surfaces marked, and the thoracic
+/// inlet closed by a flat cap in the plane that best fits its ring, inside the ring's outline. `seed` is a point that
+/// must be inside (the heart's centre).
+fn chest_cavity(g: &Grid, wall_meshes: &[&Named], inlet: &[P3], seed: P3, say: &mut dyn FnMut(String)) -> Cavity {
+    let mut wall = vec![false; g.len()];
+    for m in wall_meshes {
+        fill(g, &m.mesh.points, &m.mesh.triangles, &mut wall);
+        mark_surface(g, &m.mesh.points, &m.mesh.triangles, &mut wall);
+    }
+    // The inlet cap: the plane through the ring (least squares), the ring's outline in that plane.
+    let c = mean(inlet);
+    let mut cov = [[0.0; 3]; 3];
+    for &p in inlet { let d = sub(p, c); for i in 0..3 { for j in 0..3 { cov[i][j] += d[i] * d[j] / inlet.len() as f64; } } }
+    let trace = cov[0][0] + cov[1][1] + cov[2][2];
+    let mut flip = [[0.0; 3]; 3];
+    for i in 0..3 { for j in 0..3 { flip[i][j] = f64::from(u8::from(i == j)) * trace - cov[i][j]; } }
+    let mut normal = top_eigenvector(flip);
+    if normal[2] < 0.0 { normal = mul(normal, -1.0); }
+    let u = { let t = if normal[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }; let w = sub(t, mul(normal, dot(t, normal))); mul(w, 1.0 / norm(w)) };
+    let v = [normal[1] * u[2] - normal[2] * u[1], normal[2] * u[0] - normal[0] * u[2], normal[0] * u[1] - normal[1] * u[0]];
+    let hull = hull_2d(inlet.iter().map(|&p| { let d = sub(p, c); [dot(d, u), dot(d, v)] }).collect());
+    let spread = (inlet.iter().map(|&p| dot(sub(p, c), normal).powi(2)).sum::<f64>() / inlet.len() as f64).sqrt();
+    let tilt = normal[2].clamp(-1.0, 1.0).acos().to_degrees();
+    let mut cap = 0;
+    for i in 0..g.n[0] { for j in 0..g.n[1] { for k in 0..g.n[2] {
+        let q = [g.lo[0] + (i as f64 + 0.5) * H, g.lo[1] + (j as f64 + 0.5) * H, g.lo[2] + (k as f64 + 0.5) * H];
+        let d = sub(q, c);
+        if dot(d, normal).abs() <= H && inside_hull(&hull, [dot(d, u), dot(d, v)]) && !wall[g.index(i, j, k)] { wall[g.index(i, j, k)] = true; cap += 1; }
+    } } }
+    say(format!("  inlet cap: plane through {} ring points (rms off the plane {spread:.1} mm, tilted {tilt:.0} deg from horizontal), {cap} cells", inlet.len()));
+    let to_wall = distance_to(g, &wall);
+    let s = g.cell(seed);
+    let seed_at = g.index(s[0], s[1], s[2]);
+    for &radius in &BALL_RADII_MM {
+        let open: Vec<bool> = to_wall.iter().map(|&d| f64::from(d) > radius).collect();
+        let outside = flood_from_boundary(g, &open);
+        if !open[seed_at] { fail(format!("the cavity seed is within {radius} mm of the wall")); }
+        if outside[seed_at] { say(format!("  ball of radius {radius:>4.0} mm: passes out through the wall")); continue; }
+        let core: Vec<bool> = open.iter().zip(&outside).map(|(&o, &x)| o && !x).collect();
+        let inside: Vec<bool> = distance_to(g, &core).iter().map(|&d| f64::from(d) <= radius).collect();
+        let litres = inside.iter().filter(|&&b| b).count() as f64 * H.powi(3) / 1e6;
+        say(format!("  ball of radius {radius:>4.0} mm: sealed; the cavity it sweeps is {litres:.2} litres (heart and mediastinum included)"));
+        return Cavity { inside, radius, wall_cells: wall.iter().filter(|&&b| b).count() };
+    }
+    fail("no ball radius seals the chest wall");
+}
+
+/// The hand test's measure (2026-11-29): lung points beyond the ribs' lateral extent at their own height, in 10 mm
+/// slices of `up`, with `side` the lateral axis. Returns the count outside and the worst distance; slices without ribs
+/// do not count.
+fn beyond_ribs_laterally(ribs: &[P3], lung: &[P3], up: usize, side: usize) -> (usize, f64) {
+    let mut range: BTreeMap<i64, (f64, f64)> = BTreeMap::new();
+    for p in ribs { let e = range.entry((p[up] / 10.0).floor() as i64).or_insert((f64::INFINITY, f64::NEG_INFINITY)); e.0 = e.0.min(p[side]); e.1 = e.1.max(p[side]); }
+    let (mut count, mut worst) = (0, 0.0_f64);
+    for p in lung {
+        if let Some(&(lo, hi)) = range.get(&((p[up] / 10.0).floor() as i64)) {
+            let out = (lo - p[side]).max(p[side] - hi);
+            if out > 0.0 { count += 1; worst = worst.max(out); }
+        }
+    }
+    (count, worst)
 }
 
 // ------------------------------------------------------------------ grids
@@ -238,14 +408,14 @@ fn element_table(dir: &Path) -> BTreeMap<String, Vec<String>> {
     table
 }
 
-struct Named { name: String, mesh: ObjMesh }
+struct Named { id: String, name: String, mesh: ObjMesh }
 
 fn concept(table: &BTreeMap<String, Vec<String>>, dir: &Path, fma: &str) -> Vec<Named> {
     let ids = table.get(fma).unwrap_or_else(|| fail(format!("{fma} is not in partof_element_parts.txt")));
     ids.iter().map(|id| {
         let path = dir.join("circ-obj").join(format!("{id}.obj"));
         let mesh = read_obj(&path).unwrap_or_else(|e| fail(format!("{e} (unpack the elements of {fma} into circ-obj/)")));
-        Named { name: mesh.header_value("English name").unwrap_or("").to_owned(), mesh }
+        Named { id: id.clone(), name: mesh.header_value("English name").unwrap_or("").to_owned(), mesh }
     }).collect()
 }
 
@@ -317,7 +487,11 @@ fn load_lung(hra_dir: &Path, side: char, anchors: Vec<(String, Vec<P3>)>) -> Lun
 
 // ------------------------------------------------------------------ the fit
 
-struct Pose { scale: f64, rotation: M3, shift: P3, turn_deg: f64 }
+/// The number of fit parameters: the shared log-scale, then per lung a rotation vector, a shift and three log-scales
+/// along the BodyParts3D axes.
+const NP: usize = 19;
+
+struct Pose { scale: f64, axes: P3, rotation: M3, shift: P3, turn_deg: f64 }
 
 struct Fit<'a> {
     prior: M3,
@@ -329,36 +503,51 @@ struct Fit<'a> {
     depth: &'a [f32],
     hilum_grids: [(Grid, Vec<f32>); 2],
     anchor_weight: [Vec<f64>; 2],
+    /// Each lung's volume as supplied (scale 1), and the volume it should fill.
+    native_cm3: [f64; 2],
+    target_cm3: [f64; 2],
 }
 
 impl Fit<'_> {
-    fn poses(&self, x: &[f64; 13]) -> [Pose; 2] {
+    fn poses(&self, x: &[f64; NP]) -> [Pose; 2] {
         let scale = self.prior_scale * x[0].exp();
         let one = |k: usize| {
-            let r = [x[1 + 6 * k], x[2 + 6 * k], x[3 + 6 * k]];
-            Pose { scale, rotation: matmul(&rodrigues(r), &self.prior), shift: add(self.centre_bp[k], [x[4 + 6 * k], x[5 + 6 * k], x[6 + 6 * k]]), turn_deg: norm(r).to_degrees() }
+            let b = 1 + 9 * k;
+            let r = [x[b], x[b + 1], x[b + 2]];
+            Pose { scale, axes: [x[b + 6].exp(), x[b + 7].exp(), x[b + 8].exp()], rotation: matmul(&rodrigues(r), &self.prior), shift: add(self.centre_bp[k], [x[b + 3], x[b + 4], x[b + 5]]), turn_deg: norm(r).to_degrees() }
         };
         [one(0), one(1)]
     }
-    fn forward(&self, k: usize, pose: &Pose, p: P3) -> P3 { add(mul(apply(&pose.rotation, sub(p, self.centre_hra[k])), pose.scale), pose.shift) }
-    fn cost(&self, x: &[f64; 13]) -> f64 {
+    fn forward(&self, k: usize, pose: &Pose, p: P3) -> P3 {
+        let q = mul(apply(&pose.rotation, sub(p, self.centre_hra[k])), pose.scale);
+        add([q[0] * pose.axes[0], q[1] * pose.axes[1], q[2] * pose.axes[2]], pose.shift)
+    }
+    fn backward(&self, k: usize, pose: &Pose, a: P3) -> P3 {
+        let q = sub(a, pose.shift);
+        let q = [q[0] / pose.axes[0], q[1] / pose.axes[1], q[2] / pose.axes[2]];
+        add(apply_t(&pose.rotation, mul(q, 1.0 / pose.scale)), self.centre_hra[k])
+    }
+    fn volume(&self, k: usize, pose: &Pose) -> f64 { self.native_cm3[k] * pose.scale.powi(3) * pose.axes[0] * pose.axes[1] * pose.axes[2] }
+    fn cost(&self, x: &[f64; NP]) -> f64 {
         let poses = self.poses(x);
         let mut total = 0.0;
         for (k, pose) in poses.iter().enumerate() {
             let lung = &self.lungs[k];
             let overlap: f64 = lung.vertices.iter().map(|&p| { let d = self.obstacle.at(self.depth, self.forward(k, pose, p)); d * d }).sum::<f64>() / lung.vertices.len() as f64;
             let (grid, to_hilum) = &self.hilum_grids[k];
+            let mean_scale = pose.scale * (pose.axes[0] * pose.axes[1] * pose.axes[2]).cbrt();
             let mut anchors = 0.0;
             let mut at = 0;
             for (_, part) in &lung.anchors {
                 for &a in part {
-                    let back = add(apply_t(&pose.rotation, mul(sub(a, pose.shift), 1.0 / pose.scale)), self.centre_hra[k]);
-                    let d = grid.at(to_hilum, back) * pose.scale;
+                    let d = grid.at(to_hilum, self.backward(k, pose, a)) * mean_scale;
                     anchors += self.anchor_weight[k][at] * d * d;
                     at += 1;
                 }
             }
-            total += 20.0 * overlap + anchors + 5.0 * (pose.turn_deg - MAX_TURN_DEG).max(0.0).powi(2);
+            let fill = self.volume(k, pose) / self.target_cm3[k] - 1.0;
+            let axes: f64 = pose.axes.iter().map(|a| a.ln().powi(2)).sum();
+            total += W_OVERLAP * overlap + W_ANCHOR * anchors + 5.0 * (pose.turn_deg - MAX_TURN_DEG).max(0.0).powi(2) + W_FILL * fill * fill + W_STRETCH * axes;
         }
         total
     }
@@ -372,14 +561,13 @@ impl Lcg {
 }
 
 /// Compass search: try each coordinate both ways, halve the steps when nothing improves.
-fn compass(fit: &Fit, start: [f64; 13]) -> ([f64; 13], f64) {
-    let first = [0.05, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0];
-    let floor = [0.001, 0.0005, 0.0005, 0.0005, 0.25, 0.25, 0.25, 0.0005, 0.0005, 0.0005, 0.25, 0.25, 0.25];
+fn compass(fit: &Fit, start: [f64; NP]) -> ([f64; NP], f64) {
+    let (first, floor) = (STEP_FIRST, STEP_FLOOR);
     let (mut x, mut step) = (start, first);
     let mut best = fit.cost(&x);
     for _ in 0..4000 {
         let mut moved = false;
-        for i in 0..13 {
+        for i in 0..NP {
             for sign in [1.0, -1.0] {
                 let mut y = x;
                 y[i] += sign * step[i];
@@ -388,8 +576,8 @@ fn compass(fit: &Fit, start: [f64; 13]) -> ([f64; 13], f64) {
             }
         }
         if !moved {
-            if (0..13).all(|i| step[i] <= floor[i]) { break; }
-            for i in 0..13 { step[i] = (step[i] * 0.5).max(floor[i]); }
+            if (0..NP).all(|i| step[i] <= floor[i]) { break; }
+            for i in 0..NP { step[i] = (step[i] * 0.5).max(floor[i]); }
         }
     }
     (x, best)
@@ -522,6 +710,39 @@ fn main() {
         for part in concept(&table, &bp_dir, fma) { fill(&g, &part.mesh.points, &part.mesh.triangles, &mut occupied); obstacle_meshes.push(part); }
         say!("  {name:<20} {fma}");
     }
+    // --- the chest wall: the lungs must stay inside it (D2 as amended after the hand test)
+    let wall_meshes: Vec<&Named> = obstacle_meshes.iter().filter(|m| WALL.iter().any(|fma| table[*fma].contains(&m.id))).collect();
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for m in &wall_meshes { for p in &m.mesh.points { for a in 0..3 { lo[a] = lo[a].min(p[a]); hi[a] = hi[a].max(p[a]); } } }
+    say!("\nChest wall: {} bodies (rib cage, thoracic vertebrae, diaphragm), box {:.0} to {:.0}, {:.0} to {:.0}, {:.0} to {:.0} mm", wall_meshes.len(), lo[0], hi[0], lo[1], hi[1], lo[2], hi[2]);
+    let margin = (0..3).map(|a| (lo[a] - g.lo[a]).min(g.lo[a] + g.n[a] as f64 * H - hi[a])).fold(f64::INFINITY, f64::min);
+    let inlet: Vec<P3> = wall_meshes.iter().filter(|m| INLET.contains(&m.name.as_str())).flat_map(|m| m.mesh.points.iter().copied()).collect();
+    let inlet_parts = wall_meshes.iter().filter(|m| INLET.contains(&m.name.as_str())).count();
+    if inlet_parts != INLET.len() { fail(format!("found {inlet_parts} of the {} inlet parts", INLET.len())); }
+    let heart_centre = mean(&all_points(&obstacle_meshes.iter().filter(|m| table["FMA7088"].contains(&m.id)).collect::<Vec<_>>()));
+    let cavity = { let mut lines = Vec::new(); let c = chest_cavity(&g, &wall_meshes, &inlet, heart_centre, &mut |s| lines.push(s)); for l in lines { say!("{l}"); } c };
+    say!("  wall {} cells; the wall's box is {margin:.0} mm from the grid's edge at the closest, more than the ball's radius ({:.0} mm)", cavity.wall_cells, cavity.radius);
+    if margin <= cavity.radius + H { fail(format!("the grid's edge is only {margin:.0} mm from the chest wall")); }
+    if std::env::var_os("SVF_FIT_DUMP").is_some() {
+        // For looking at the cavity outside this tool: one byte per cell (bit 0 occupied by an obstacle, bit 1 in the
+        // cavity), cells in (x, y, z) order with z fastest, and the grid's corner and size.
+        fs::create_dir_all(&out_dir).unwrap_or_else(|e| fail(e));
+        let bytes: Vec<u8> = occupied.iter().zip(&cavity.inside).map(|(&o, &c)| u8::from(o) | (u8::from(c) << 1)).collect();
+        fs::write(out_dir.join("cavity.u8"), bytes).unwrap_or_else(|e| fail(e));
+        fs::write(out_dir.join("cavity.txt"), format!("{} {} {} {} {} {} {H}\n", g.lo[0], g.lo[1], g.lo[2], g.n[0], g.n[1], g.n[2])).unwrap_or_else(|e| fail(e));
+    }
+    let outside_wall: Vec<bool> = cavity.inside.iter().map(|&b| !b).collect();
+    // The free space each lung may fill: the cavity less the organs in it, split at the middle of the spine.
+    let spine_x = mean(&obstacle_meshes.iter().filter(|m| table["FMA9140"].contains(&m.id)).flat_map(|m| m.mesh.points.iter().copied()).collect::<Vec<_>>())[0];
+    let mut free_cm3 = [0.0; 2]; // [x below the spine's middle, above]
+    for i in 0..g.n[0] { for j in 0..g.n[1] { for k in 0..g.n[2] {
+        let at = g.index(i, j, k);
+        if cavity.inside[at] && !occupied[at] { free_cm3[usize::from(g.lo[0] + (i as f64 + 0.5) * H > spine_x)] += H.powi(3) / 1000.0; }
+    } } }
+    say!("  free space in the cavity, less the organs: {:.0} cm3 to the right of the spine's middle (x {spine_x:.0} mm), {:.0} cm3 to the left", free_cm3[0], free_cm3[1]);
+    for (o, &x) in occupied.iter_mut().zip(&outside_wall) { *o |= x; }
+    let rib_points: Vec<P3> = obstacle_meshes.iter().filter(|m| table["FMA7480"].contains(&m.id)).flat_map(|m| m.mesh.points.iter().copied()).collect();
+
     let outside: Vec<bool> = occupied.iter().map(|&b| !b).collect();
     let depth: Vec<f32> = distance_to(&g, &outside).iter().zip(&occupied).map(|(&d, &o)| if o { d } else { 0.0 }).collect();
     let smooth = blur(&g, &depth);
@@ -599,18 +820,34 @@ fn main() {
     });
     let centre_hra = [mean(&lungs[0].hilum), mean(&lungs[1].hilum)];
     let centre_bp = [0, 1].map(|k| mean(&lungs[k].anchors.iter().flat_map(|(_, p)| p.iter().copied()).collect::<Vec<_>>()));
-    let fit = Fit { prior, prior_scale, lungs: &lungs, centre_hra, centre_bp, obstacle: &g, depth: &depth, hilum_grids, anchor_weight };
+    let native_cm3 = [0, 1].map(|k| {
+        let lung = &lungs[k];
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &lung.vertices { for a in 0..3 { lo[a] = lo[a].min(p[a]); hi[a] = hi[a].max(p[a]); } }
+        let vg = Grid::around(sub(lo, [10.0; 3]), add(hi, [10.0; 3]));
+        let mut solid = vec![false; vg.len()];
+        let all: Vec<[u32; 3]> = lung.segments.iter().flat_map(|(_, tris)| tris.iter().copied()).collect();
+        fill(&vg, &lung.vertices, &all, &mut solid);
+        solid.iter().filter(|&&b| b).count() as f64 * H.powi(3) / 1000.0
+    });
+    let target_cm3 = [0, 1].map(|k| FILL_SHARE * free_cm3[usize::from(centre_bp[k][0] > spine_x)]);
+    say!("\nLung volumes as supplied: right {:.0}, left {:.0} cm3; each is fitted towards {:.0} % of the free space on its side: right {:.0}, left {:.0} cm3", native_cm3[0], native_cm3[1], 100.0 * FILL_SHARE, target_cm3[0], target_cm3[1]);
+    let fit = Fit { prior, prior_scale, lungs: &lungs, centre_hra, centre_bp, obstacle: &g, depth: &depth, hilum_grids, anchor_weight, native_cm3, target_cm3 };
     let mut rng = Lcg(20_261_128);
-    let (mut best, mut best_cost) = compass(&fit, [0.0; 13]);
+    let (mut best, mut best_cost) = compass(&fit, [0.0; NP]);
     for _ in 1..RESTARTS {
-        let scale = [0.05, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0, 0.03, 0.03, 0.03, 5.0, 5.0, 5.0];
+        let scale = STEP_FIRST;
         let mut start = best;
-        for i in 0..13 { start[i] += rng.normal() * scale[i]; }
+        for i in 0..NP { start[i] += rng.normal() * scale[i]; }
         let (x, c) = compass(&fit, start);
         if c < best_cost { best = x; best_cost = c; }
     }
     let poses = fit.poses(&best);
     say!("\nFit (cost {best_cost:.3}): shared scale {:.3}; turn from the landmark orientation: right {:.1} deg, left {:.1} deg", poses[0].scale, poses[0].turn_deg, poses[1].turn_deg);
+    for (k, side) in ["right", "left"].iter().enumerate() {
+        let a = poses[k].axes;
+        say!("  {side} lung: stretch along x, y, z {:.3}, {:.3}, {:.3}; volume as fitted {:.0} cm3 ({:.0} % of the target)", a[0], a[1], a[2], fit.volume(k, &poses[k]), 100.0 * fit.volume(k, &poses[k]) / target_cm3[k]);
+    }
 
     // --- the push, per lung, and the measurements
     let mut failures: Vec<String> = Vec::new();
@@ -621,12 +858,18 @@ fn main() {
         let start: Vec<P3> = lung.vertices.iter().map(|&p| fit.forward(k, &poses[k], p)).collect();
         let hilum: Vec<P3> = lung.hilum.iter().map(|&p| fit.forward(k, &poses[k], p)).collect();
         say!("\n{name} lung ({} vertices, {} segments)", start.len(), lung.segments.len());
+        if std::env::var_os("SVF_FIT_DUMP").is_some() {
+            let text: String = start.iter().map(|p| format!("{:.2} {:.2} {:.2}\n", p[0], p[1], p[2])).collect();
+            fs::create_dir_all(&out_dir).unwrap_or_else(|e| fail(e));
+            fs::write(out_dir.join(format!("fitted-{}.xyz", lung.side)), text).unwrap_or_else(|e| fail(e));
+        }
         for (part, points) in &lung.anchors {
             let mut d: Vec<f64> = points.iter().map(|&a| nearest(&hilum, a)).collect();
             d.sort_by(f64::total_cmp);
             let median = percentile(&d, 0.5);
             say!("  anchor {part:<28} median {median:5.1} mm, 95th percentile {:5.1} mm", percentile(&d, 0.95));
-            if median > ANCHOR_MEDIAN_MAX_MM { failures.push(format!("{name} {part}: median anchor distance {median:.1} mm is over {ANCHOR_MEDIAN_MAX_MM} mm")); }
+            let limit = if lung.side == 'l' && part == ANCHOR_EXCEPTION.0 { ANCHOR_EXCEPTION.1 } else { ANCHOR_MEDIAN_MAX_MM };
+            if median > limit { failures.push(format!("{name} {part}: median anchor distance {median:.1} mm is over {limit} mm")); }
         }
         let inside = start.iter().filter(|&&p| g.at(&depth, p) > 0.0).count();
         say!("  before the push: {inside} vertices ({:.1} %) inside a neighbour, deepest {:.1} mm", 100.0 * inside as f64 / start.len() as f64, start.iter().map(|&p| g.at(&depth, p)).fold(0.0, f64::max));
@@ -638,17 +881,23 @@ fn main() {
             rounds = round;
             let raw: Vec<Option<P3>> = points.iter().map(|&p| { let d = g.at(&depth, p); (d > 0.0).then(|| mul(outward(&g, &depth, &smooth, p), d + 1.0)) }).collect();
             if raw.iter().all(Option::is_none) { break; }
-            // Every vertex takes the smoothed move of its neighbourhood; one inside a neighbour takes its own move when
-            // that is the larger, so the push never stalls on the smoothing.
+            // Every vertex, inside or not, takes the smoothed move of its neighbourhood, so the lung moves as a smooth
+            // field and its faces keep their side.
             let moves: Vec<P3> = (0..points.len()).map(|i| {
                 let (mut s, mut w) = ([0.0; 3], 0.0);
                 for (n, &j) in near[i].iter().enumerate() { if let Some(rj) = raw[j as usize] { s = add(s, mul(rj, weights[i][n])); } w += weights[i][n]; }
                 let smoothed = mul(s, 1.0 / w);
-                match raw[i] { Some(r) if norm(smoothed) < norm(r) => r, _ => smoothed }
+                smoothed
             }).collect();
-            for (p, m) in points.iter_mut().zip(&moves) { *p = add(*p, mul(*m, 0.5)); }
+            for (p, m) in points.iter_mut().zip(&moves) { *p = add(*p, *m); }
         }
         let left_inside = points.iter().filter(|&&p| g.at(&depth, p) > 0.0).count();
+        let beyond = |pts: &[P3]| pts.iter().filter(|&&p| !cavity.inside[{ let c = g.cell(p); g.index(c[0], c[1], c[2]) }]).count();
+        let (lat_before, lat_worst_before) = beyond_ribs_laterally(&rib_points, &start, 2, 0);
+        let (lat, lat_worst) = beyond_ribs_laterally(&rib_points, &points, 2, 0);
+        say!("  chest wall: outside the cavity before the push {} vertices, after {}; beyond the ribs' lateral extent at their height (10 mm slices) before the push {lat_before} (worst {lat_worst_before:.1} mm), after the push {lat} (worst {lat_worst:.1} mm)", beyond(&start), beyond(&points));
+        if beyond(&points) > OUTSIDE_WALL_MAX { failures.push(format!("{name}: {} vertices outside the chest cavity", beyond(&points))); }
+        if lat > 0 { failures.push(format!("{name}: {lat} vertices beyond the ribs' lateral extent, worst {lat_worst:.1} mm")); }
         let mut moved: Vec<f64> = points.iter().zip(&start).map(|(&a, &b)| dist(a, b)).collect();
         let rms = (moved.iter().map(|d| d * d).sum::<f64>() / moved.len() as f64).sqrt();
         moved.sort_by(f64::total_cmp);
@@ -658,6 +907,12 @@ fn main() {
         say!("  push: {rounds} rounds; {left_inside} vertices left inside a neighbour; moved rms {rms:.2} mm, 95th percentile {:.1} mm, 99th {p99:.1} mm, maximum {max:.1} mm; {over5} vertices moved over 5 mm", percentile(&moved, 0.95));
         if p99 > PUSH_P99_MAX_MM { failures.push(format!("{name}: push 99th percentile {p99:.1} mm is over {PUSH_P99_MAX_MM} mm")); }
         if left_inside > 0 { failures.push(format!("{name}: {left_inside} vertices still inside a neighbour")); }
+        // A fold shows as a face that the push turns over: its normal after the push points against its normal before.
+        let normal = |pts: &[P3], t: &[u32; 3]| { let (a, b, c) = (pts[t[0] as usize], pts[t[1] as usize], pts[t[2] as usize]); let (u, v) = (sub(b, a), sub(c, a)); [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]] };
+        let faces: Vec<&[u32; 3]> = lung.segments.iter().flat_map(|(_, tris)| tris.iter()).collect();
+        let turned = faces.iter().filter(|t| dot(normal(&start, t), normal(&points, t)) < 0.0).count();
+        say!("  faces turned over by the push: {turned} of {}", faces.len());
+        if turned as f64 > TURNED_SHARE_MAX * faces.len() as f64 { failures.push(format!("{name}: the push turns {turned} faces over")); }
         let (exact, deepest) = exact_penetration(&obstacle_meshes, &points);
         say!("  exact check against the meshes: {exact} vertices inside a neighbour, deepest {deepest:.2} mm (the grid cannot see less than one cell, {H} mm)");
         if deepest > H { failures.push(format!("{name}: a vertex is {deepest:.2} mm inside a neighbour, more than one grid cell")); }
@@ -671,15 +926,19 @@ fn main() {
         let all: Vec<[u32; 3]> = lung.segments.iter().flat_map(|(_, tris)| tris.iter().copied()).collect();
         fill(&vg, &points, &all, &mut solid);
         volumes[k] = solid.iter().filter(|&&b| b).count() as f64 * H.powi(3) / 1000.0;
-        say!("  volume {:.0} cm3 (HRA as supplied: {:.0} cm3 at scale 1)", volumes[k], volumes[k] / poses[k].scale.powi(3));
+        say!("  volume {:.0} cm3", volumes[k]);
         if volumes[k] < LUNG_VOLUME_CM3.0 || volumes[k] > LUNG_VOLUME_CM3.1 { failures.push(format!("{name}: volume {:.0} cm3 is outside {} to {}", volumes[k], LUNG_VOLUME_CM3.0, LUNG_VOLUME_CM3.1)); }
+        if std::env::var_os("SVF_FIT_DUMP").is_some() {
+            let text: String = points.iter().map(|p| format!("{:.2} {:.2} {:.2}\n", p[0], p[1], p[2])).collect();
+            fs::write(out_dir.join(format!("pushed-{}.xyz", lung.side)), text).unwrap_or_else(|e| fail(e));
+        }
         fitted.push(points);
     }
     let gap = fitted[0].iter().map(|&p| nearest(&fitted[1], p)).fold(f64::INFINITY, f64::min);
     say!("\nClosest points of the two lungs: {gap:.1} mm");
     if gap < LUNG_GAP_MIN_MM { failures.push(format!("the lungs are {gap:.1} mm apart, under {LUNG_GAP_MIN_MM} mm")); }
-    say!("Total volume of both lungs, tissue included: {:.0} cm3. For comparison, textbook figures (citation owed): about 2.4 litres of air in both lungs at rest and about 6 litres at full capacity, so this fit is drawn near full capacity", volumes[0] + volumes[1]);
-    say!("\nChecks: anchors <= {ANCHOR_MEDIAN_MAX_MM} mm, push rms <= {PUSH_RMS_MAX_MM} mm, 99th percentile <= {PUSH_P99_MAX_MM} mm, maximum <= {PUSH_MAX_MM} mm, no vertex deeper than one cell inside a neighbour (exact check), volumes {} to {} cm3, lungs >= {LUNG_GAP_MIN_MM} mm apart", LUNG_VOLUME_CM3.0, LUNG_VOLUME_CM3.1);
+    say!("Total volume of both lungs, tissue included: {:.0} cm3, in a chest cavity of {:.2} litres with the heart and mediastinum. The lungs fill this man's chest as the data draws it, which is smaller than the HRA man's; the kit treats it as full inspiration (see the design)", volumes[0] + volumes[1], cavity.inside.iter().filter(|&&b| b).count() as f64 * H.powi(3) / 1e6);
+    say!("\nChecks: anchors <= {ANCHOR_MEDIAN_MAX_MM} mm (the left {} <= {} mm), no vertex outside the chest cavity and none beyond the ribs' lateral extent, no face turned over by the push (at most {:.1} %), push rms <= {PUSH_RMS_MAX_MM} mm, 99th percentile <= {PUSH_P99_MAX_MM} mm, maximum <= {PUSH_MAX_MM} mm, no vertex deeper than one cell inside a neighbour (exact check), volumes {} to {} cm3, lungs >= {LUNG_GAP_MIN_MM} mm apart", ANCHOR_EXCEPTION.0, ANCHOR_EXCEPTION.1, 100.0 * TURNED_SHARE_MAX, LUNG_VOLUME_CM3.0, LUNG_VOLUME_CM3.1);
     if failures.is_empty() { say!("RESULT: all checks pass"); } else { for f in &failures { say!("FAILED: {f}"); } }
 
     // --- write
