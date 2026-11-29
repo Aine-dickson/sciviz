@@ -7,10 +7,11 @@
 //!   an exchange, which is shown as a pause with a key line saying it is not drawn from data;
 //! - a breath goes in only from rest and out only after a breath in.
 //!
-//! **The authored geometry is full inspiration**: the lungs were fitted to the rib cage and diaphragm as the data draws
-//! them, pushed out of both. So rest is a state derived from it by stated amounts: the lungs scaled down about their own
-//! centres, each rib turned down about the line through its two ends, and the diaphragm lifted. A breath in returns
-//! to the authored geometry; a breath out goes back to rest. The amounts are chosen, not measured (see the notes).
+//! **The authored geometry is full inspiration**: the lungs were fitted to fill the chest that the rib cage, spine and
+//! diaphragm enclose as the data draws them. So rest is a state derived from it by stated amounts: the lungs scaled down
+//! about the top of their bounding box (the apex stays, the base rises past the diaphragm), each rib turned down about the
+//! line through its two ends, and the diaphragm lifted. A breath in returns to the authored geometry; a breath out goes
+//! back to rest. The amounts are chosen, not measured (see the notes).
 
 use crate::circulation::{BloodState, CirculationFile, Network, Step};
 use crate::item::{Breath, Fidelity, ItemError, KitBuild, LabelDefault, Level, Named, Timed, Verb};
@@ -29,13 +30,16 @@ pub const AIR_SPEED_MM_S: f64 = 80.0;
 pub const EXCHANGE_S: f64 = 2.0;
 /// How long one breath, in or out, takes.
 pub const BREATH_S: f64 = 4.0;
-/// The lungs at rest, as a multiple of the authored (full-inspiration) size, about their own centres. About 0.77 takes
-/// 6.4 litres, the fit's lung with its tissue, to about 2.9 litres.
+/// The lungs at rest, as a multiple of the authored (full-inspiration) size, about the top of their bounding box. 0.77
+/// gives 0.46 of the full volume (about 1.0 against 2.2 litres with their tissue), near the textbook ratio of the air in
+/// the lungs at rest to full capacity (about 2.4 to 6 litres, citation owed).
 pub const REST_LUNG_SCALE: f64 = 0.77;
 /// How far each rib turns between rest and full inspiration, in degrees, about the line through its two ends.
 pub const RIB_TURN_DEG: f64 = 6.0;
-/// How far the diaphragm moves between rest and full inspiration, in millimetres, as one piece.
-pub const DIAPHRAGM_MM: f64 = 30.0;
+/// How far the diaphragm moves between rest and full inspiration, in millimetres, as one piece. Was 30 mm; with the
+/// lungs fitted inside the chest wall, a lift of 30 mm at rest cut 3.4 mm into the resting right lung (measured by
+/// `tests/circulation_item.rs`), so 25 mm.
+pub const DIAPHRAGM_MM: f64 = 25.0;
 /// Opacity of the parts blood and air show through.
 pub const SEE_THROUGH: f64 = 0.35;
 const LUNG_OPACITY: f64 = 0.25;
@@ -71,9 +75,12 @@ pub struct CirculationObject {
 struct Lung {
     id: &'static str,
     side: &'static str,
-    /// The bounding-box centre (the point a `Grow` scales about) and a ball inside the lung at its rest size.
+    /// The centre of a ball inside the lung at every moment of a breath (the bounding-box centre at rest), and its radius.
     centre: [f64; 3],
     radius: f64,
+    /// How far the lung moves up at rest, as it is scaled about its bounding-box centre (the point a `Grow` scales
+    /// about), so that the top of its box stays where it is.
+    lift: f64,
 }
 
 /// A rib and the line it turns about.
@@ -145,8 +152,12 @@ pub fn rib_hinge(points: &[[f64; 3]]) -> ([f64; 3], [f64; 3]) {
     (back, axis)
 }
 
-/// The centre and the radius of a ball inside a lung scaled by `REST_LUNG_SCALE` about its bounding-box centre.
-fn lung_ball(points: &[[f64; 3]]) -> ([f64; 3], f64) {
+/// The lung's rest lift (see `Lung::lift`), and a ball that stays inside the lung through a breath. At rest the lung is
+/// scaled by `REST_LUNG_SCALE` about its bounding-box centre `c` and moved up by `lift`; at full inspiration it is as
+/// authored. A ball fixed at `c` moved up by `lift` then lies, in the lung's authored shape, about a point of the segment
+/// from `c` to `c` moved up by `lift`, with its radius divided by the lung's scale at that moment. So its radius is the
+/// rest scale times the least distance from that segment to the lung, less a margin for the mesh's edge length.
+fn lung_ball(points: &[[f64; 3]]) -> ([f64; 3], f64, f64) {
     let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
     for p in points {
         for k in 0..3 {
@@ -155,10 +166,12 @@ fn lung_ball(points: &[[f64; 3]]) -> ([f64; 3], f64) {
         }
     }
     let centre = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
-    let nearest = points.iter().map(|&p| dist(p, centre)).fold(f64::INFINITY, f64::min);
-    // Scaling about the centre scales the distance to the surface by the same factor, for a lung that is star-shaped
-    // about it; the tests check the ball against the lung at its rest size. A margin covers the mesh's edge length.
-    (centre, (REST_LUNG_SCALE * (nearest - 5.0)).max(1.0))
+    let lift = (1.0 - REST_LUNG_SCALE) * (hi[1] - centre[1]);
+    let nearest = (0..=10)
+        .map(|i| [centre[0], centre[1] + lift * f64::from(i) / 10.0, centre[2]])
+        .map(|q| points.iter().map(|&p| dist(p, q)).fold(f64::INFINITY, f64::min))
+        .fold(f64::INFINITY, f64::min);
+    ([centre[0], centre[1] + lift, centre[2]], (REST_LUNG_SCALE * (nearest - 5.0)).max(1.0), lift)
 }
 
 /// The look of a segment: its group and what a learner reads.
@@ -301,12 +314,12 @@ impl CirculationKit {
                 "right-lung" | "left-lung" => {
                     let (lung_id, side) = if c.id == "right-lung" { ("right-lung", "right") } else { ("left-lung", "left") };
                     let lung_source = format!(
-                        "HRA 3D Reference Organ for Lung, Male v1.4 (CC BY 4.0), from a different man than the rest; scaled, turned and moved to fit this body's hilum and pushed out of its neighbours; {}",
+                        "HRA 3D Reference Organ for Lung, Male v1.4 (CC BY 4.0), from a different man than the rest; scaled, stretched, turned and moved to fit this body's hilum and to fill its chest, then pushed smoothly clear of its neighbours and the chest wall; {}",
                         circulation.provenance.dataset.split(". ").next().unwrap_or("BodyParts3D")
                     );
                     add(&c.id, &c.name, "lungs", &format!("The {side} lung. It holds the air sacs where oxygen passes into the blood and carbon dioxide passes out. Here it is drawn solid and see-through."), (0.92, 0.66, 0.70), LUNG_OPACITY, fidelity(Level::F2, Level::F1, Level::F1, &lung_source), Some(None), None);
-                    let (centre, radius) = lung_ball(&body(&c.id)?.points);
-                    lungs.push(Lung { id: lung_id, side, centre, radius });
+                    let (centre, radius, lift) = lung_ball(&body(&c.id)?.points);
+                    lungs.push(Lung { id: lung_id, side, centre, radius, lift });
                 }
                 "diaphragm" => {
                     add(&c.id, &c.name, "lungs", "The diaphragm is the dome-shaped muscle under the lungs. It flattens and moves down as we breathe in, which draws air into the lungs.", (0.80, 0.45, 0.40), DIAPHRAGM_OPACITY, fidelity(Level::F3, Level::F0, Level::F1, &source), Some(None), None);
@@ -327,12 +340,12 @@ impl CirculationKit {
         build.meshes.push((circulation.mesh_file.clone(), container));
         build.notes = vec![
             "The heart, vessels, airway, rib cage and diaphragm are real shapes from one adult male (BodyParts3D, reduced to 1 % of the faces), drawn see-through. The data has outer walls only, so the inside of each chamber and vessel is not modelled, and valves are missing.".to_owned(),
-            "The lungs come from a different man (the Human Reference Atlas lung, CC BY 4.0). They were scaled and turned to fit this man's chest at the hilum, where the vessels and bronchi meet them, and pushed out of the heart, ribs and diaphragm. They are drawn solid, with no airways inside.".to_owned(),
+            "The lungs come from a different man (the Human Reference Atlas lung, CC BY 4.0). They were scaled, stretched and turned to fit this man's chest at the hilum, where the vessels and bronchi meet them, and to fill the space inside his ribs, spine and diaphragm, then pushed smoothly clear of the heart, the other organs and the chest wall. This man's chest is smaller than the other man's, so the lungs are smaller than a typical adult's. They are drawn solid, with no airways inside.".to_owned(),
             "Blood moves along a path through the middle of each chamber and vessel, at 10 cm a second. A path through a chamber shows where blood goes in and out, not how it swirls inside. Real blood is much faster in the aorta than in the capillaries, and a real round of the body takes about a minute.".to_owned(),
             "The capillaries are not in the data. Where blood passes through the lungs or the body, the item pauses and says so: the lung capillaries are where blood takes up oxygen, and the body capillaries are where it gives oxygen up. The branches of the aorta and the veins that return to the venae cavae are not drawn.".to_owned(),
             "The blood's colour comes from the data's blood state, not from the author: oxygen-poor blood is blue and oxygen-rich blood is red, and the state changes only at an exchange.".to_owned(),
             format!(
-                "One breath is a deep breath of {BREATH_S} s. Its size is chosen, not measured (textbook ranges, citation owed): the lungs change between {REST_LUNG_SCALE} and 1 times their drawn size, which is about 2.9 and 6.4 litres with their tissue; each rib turns {RIB_TURN_DEG} degrees about the line through its two ends; the diaphragm moves down {DIAPHRAGM_MM} mm."
+                "One breath is a deep breath of {BREATH_S} s. Its size is chosen, not measured (textbook ranges, citation owed): the lungs change between {REST_LUNG_SCALE} and 1 times their drawn size, about the top of the lung, which is about 1.0 and 2.2 litres with their tissue (a ratio near the textbook one of the air at rest to full capacity, about 2.4 to 6 litres); each rib turns {RIB_TURN_DEG} degrees about the line through its two ends; the diaphragm moves down {DIAPHRAGM_MM} mm."
             ),
             "The diaphragm moves as one piece. A real diaphragm also flattens, which the engine cannot draw. The breastbone and rib cartilages do not move, although a real breath lifts the breastbone. The breath is slow and deep so that it can be seen; a resting breath is much smaller.".to_owned(),
             format!("The data is released under CC BY-SA. {}", circulation.provenance.attribution),
@@ -473,6 +486,7 @@ impl CirculationKit {
         let mut out = Vec::new();
         for lung in &self.lungs {
             out.push(Timed { at, action: ActionDocument::Grow { part: lung.id.to_owned(), to: lung_scale, each: false, for_s, at_s: 0.0, ease } });
+            out.push(Timed { at, action: ActionDocument::Move { part: lung.id.to_owned(), by: (0.0, -sign * lung.lift, 0.0), for_s, at_s: 0.0, ease } });
         }
         for rib in &self.ribs {
             out.push(Timed {

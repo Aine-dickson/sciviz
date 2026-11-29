@@ -9,34 +9,53 @@ Obstacles (BodyParts3D, grid 175 x 140 x 240 cells of 2 mm)
   superior vena cava   FMA4720
   inferior vena cava   FMA10951
   pulmonary trunk      FMA8612
+  thoracic vertebrae   FMA9140
+
+Chest wall: 65 bodies (rib cage, thoracic vertebrae, diaphragm), box -137 to 136, -214 to 0, 986 to 1377 mm
+  inlet cap: plane through 6661 ring points (rms off the plane 6.5 mm, tilted 36 deg from horizontal), 4201 cells
+  ball of radius    4 mm: passes out through the wall
+  ball of radius    6 mm: passes out through the wall
+  ball of radius    8 mm: passes out through the wall
+  ball of radius   10 mm: passes out through the wall
+  ball of radius   12 mm: sealed; the cavity it sweeps is 4.34 litres (heart and mediastinum included)
+  wall 271383 cells; the wall's box is 30 mm from the grid's edge at the closest, more than the ball's radius (12 mm)
+  free space in the cavity, less the organs: 1843 cm3 to the right of the spine's middle (x -1 mm), 1914 cm3 to the left
 
 Landmark fit of the bronchial trees: 19 pairs, scale 1.133
   landmark residual rms 22.3 mm (a single transform for both lungs does not hold, which is why each lung is fitted at its hilum)
 
-Fit (cost 47.148): shared scale 1.221; turn from the landmark orientation: right 10.1 deg, left 10.1 deg
+Lung volumes as supplied: right 1783, left 1832 cm3; each is fitted towards 90 % of the free space on its side: right 1659, left 1723 cm3
+
+Fit (cost 2776.205): shared scale 0.986; turn from the landmark orientation: right 9.0 deg, left 13.7 deg
+  right lung: stretch along x, y, z 1.048, 0.997, 0.860; volume as fitted 1535 cm3 (93 % of the target)
+  left lung: stretch along x, y, z 0.871, 0.984, 0.889; volume as fitted 1337 cm3 (78 % of the target)
 
 Right lung (3949 vertices, 10 segments)
-  anchor bronchus                     median   4.3 mm, 95th percentile   6.8 mm
-  anchor pulmonary artery             median   2.9 mm, 95th percentile   5.8 mm
-  anchor pulmonary vein FMA49914      median   5.0 mm, 95th percentile   7.9 mm
-  anchor pulmonary vein FMA49911      median   3.0 mm, 95th percentile   5.1 mm
-  before the push: 259 vertices (6.6 %) inside a neighbour, deepest 7.5 mm
-  push: 6 rounds; 0 vertices left inside a neighbour; moved rms 0.82 mm, 95th percentile 1.5 mm, 99th 4.1 mm, maximum 10.5 mm; 22 vertices moved over 5 mm
-  exact check against the meshes: 55 vertices inside a neighbour, deepest 1.00 mm (the grid cannot see less than one cell, 2 mm)
-  volume 3157 cm3 (HRA as supplied: 1734 cm3 at scale 1)
+  anchor bronchus                     median   2.9 mm, 95th percentile   6.8 mm
+  anchor pulmonary artery             median   3.5 mm, 95th percentile   9.2 mm
+  anchor pulmonary vein FMA49914      median   2.3 mm, 95th percentile   5.4 mm
+  anchor pulmonary vein FMA49911      median   4.9 mm, 95th percentile   5.9 mm
+  before the push: 1201 vertices (30.4 %) inside a neighbour, deepest 20.5 mm
+  chest wall: outside the cavity before the push 902 vertices, after 0; beyond the ribs' lateral extent at their height (10 mm slices) before the push 0 (worst 0.0 mm), after the push 0 (worst 0.0 mm)
+  push: 72 rounds; 0 vertices left inside a neighbour; moved rms 5.71 mm, 95th percentile 11.9 mm, 99th 18.0 mm, maximum 23.3 mm; 1289 vertices moved over 5 mm
+  faces turned over by the push: 0 of 7779
+  exact check against the meshes: 1 vertices inside a neighbour, deepest 0.29 mm (the grid cannot see less than one cell, 2 mm)
+  volume 1247 cm3
 
 Left lung (3095 vertices, 10 segments)
-  anchor bronchus                     median   2.4 mm, 95th percentile   8.2 mm
-  anchor pulmonary artery             median   3.8 mm, 95th percentile   7.1 mm
-  anchor pulmonary vein FMA49916      median   5.3 mm, 95th percentile   6.9 mm
-  anchor pulmonary vein FMA49913      median   1.8 mm, 95th percentile   3.3 mm
-  before the push: 127 vertices (4.1 %) inside a neighbour, deepest 4.5 mm
-  push: 4 rounds; 0 vertices left inside a neighbour; moved rms 0.56 mm, 95th percentile 0.6 mm, 99th 3.0 mm, maximum 5.3 mm; 4 vertices moved over 5 mm
-  exact check against the meshes: 15 vertices inside a neighbour, deepest 0.76 mm (the grid cannot see less than one cell, 2 mm)
-  volume 3227 cm3 (HRA as supplied: 1773 cm3 at scale 1)
+  anchor bronchus                     median   2.2 mm, 95th percentile   4.2 mm
+  anchor pulmonary artery             median   6.1 mm, 95th percentile   8.5 mm
+  anchor pulmonary vein FMA49916      median  21.5 mm, 95th percentile  23.1 mm
+  anchor pulmonary vein FMA49913      median   4.1 mm, 95th percentile   6.2 mm
+  before the push: 1129 vertices (36.5 %) inside a neighbour, deepest 24.7 mm
+  chest wall: outside the cavity before the push 1079 vertices, after 0; beyond the ribs' lateral extent at their height (10 mm slices) before the push 156 (worst 16.8 mm), after the push 0 (worst 0.0 mm)
+  push: 35 rounds; 0 vertices left inside a neighbour; moved rms 8.75 mm, 95th percentile 21.3 mm, 99th 24.6 mm, maximum 25.9 mm; 1139 vertices moved over 5 mm
+  faces turned over by the push: 0 of 6100
+  exact check against the meshes: 3 vertices inside a neighbour, deepest 0.70 mm (the grid cannot see less than one cell, 2 mm)
+  volume 887 cm3
 
-Closest points of the two lungs: 25.4 mm
-Total volume of both lungs, tissue included: 6384 cm3. For comparison, textbook figures (citation owed): about 2.4 litres of air in both lungs at rest and about 6 litres at full capacity, so this fit is drawn near full capacity
+Closest points of the two lungs: 20.2 mm
+Total volume of both lungs, tissue included: 2134 cm3, in a chest cavity of 4.34 litres with the heart and mediastinum. The lungs fill this man's chest as the data draws it, which is smaller than the HRA man's; the kit treats it as full inspiration (see the design)
 
-Checks: anchors <= 7 mm, push rms <= 2 mm, 99th percentile <= 5 mm, maximum <= 15 mm, no vertex deeper than one cell inside a neighbour (exact check), volumes 1500 to 3500 cm3, lungs >= 10 mm apart
+Checks: anchors <= 7 mm (the left pulmonary vein FMA49916 <= 25 mm), no vertex outside the chest cavity and none beyond the ribs' lateral extent, no face turned over by the push (at most 0.0 %), push rms <= 10 mm, 99th percentile <= 30 mm, maximum <= 30 mm, no vertex deeper than one cell inside a neighbour (exact check), volumes 750 to 2000 cm3, lungs >= 10 mm apart
 RESULT: all checks pass

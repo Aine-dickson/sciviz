@@ -210,7 +210,14 @@ fn the_story_starts_at_rest_a_breath_in_returns_to_the_authored_thorax_and_a_bre
     let rest = t.pose_at(1.0);
     let full = t.pose_at(beats[1].start + BREATH_S + 0.5);
     let back = t.pose_at(beats[2].start + BREATH_S + 0.5);
+    let c = container();
     for lung in ["right-lung", "left-lung"] {
+        // At rest the lung is scaled about its box centre and lifted so that the top of its box stays put.
+        let points = &c.body(lung).unwrap().points;
+        let (lo, hi) = points.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| (lo.min(p[1]), hi.max(p[1])));
+        let lift = (1.0 - REST_LUNG_SCALE) * 0.5 * (hi - lo);
+        assert!((rest.parts[part(lung)].offset[1] - lift).abs() < 1e-9 && rest.parts[part(lung)].offset[1] > 10.0, "{lung} is lifted at rest");
+        assert!(full.parts[part(lung)].offset[1].abs() < 1e-9, "{lung} is where it was drawn when full");
         assert!((rest.parts[part(lung)].scale - REST_LUNG_SCALE).abs() < 1e-9, "{lung} at rest");
         assert!((full.parts[part(lung)].scale - 1.0).abs() < 1e-9, "{lung} full");
         assert!((back.parts[part(lung)].scale - REST_LUNG_SCALE).abs() < 1e-9, "{lung} back at rest");
@@ -304,9 +311,14 @@ fn a_breath_sends_air_down_the_airway_inside_its_tubes_and_into_the_lungs_and_up
                     }
                     (lo, hi)
                 });
+                // The lung at this moment: scaled about its box centre and lifted, between rest and full.
                 let centre = [0, 1, 2].map(|k| 0.5 * (lo[k] + hi[k]));
-                let rest: Vec<[f64; 3]> = body.points.iter().map(|p| [0, 1, 2].map(|k| centre[k] + REST_LUNG_SCALE * (p[k] - centre[k]))).collect();
+                let pose = &t.pose_at(time).parts[item.structure.part_index(side).unwrap()];
+                let now: Vec<[f64; 3]> = body.points.iter().map(|p| [0, 1, 2].map(|k| centre[k] + pose.scale * (p[k] - centre[k]) + pose.offset[k])).collect();
+                let lift = (1.0 - REST_LUNG_SCALE) * (hi[1] - centre[1]);
+                let rest: Vec<[f64; 3]> = body.points.iter().map(|p| [0, 1, 2].map(|k| centre[k] + REST_LUNG_SCALE * (p[k] - centre[k]) + if k == 1 { lift } else { 0.0 })).collect();
                 for p in &g.positions {
+                    assert!(winding_number(&now, &body.triangles, *p) > 0.5, "{} at {time} is outside the {side} as it is then", g.id);
                     assert!(winding_number(&rest, &body.triangles, *p) > 0.5, "{} at {time} is outside the resting {side}", g.id);
                 }
             }
@@ -374,4 +386,80 @@ fn the_part_box_search_finds_the_same_first_hit_as_the_whole_mesh_search() {
         hits += usize::from(slow.is_some());
     }
     assert!(hits > 15, "only {hits} of 60 rays hit anything");
+}
+
+/// The posed points of every part with geometry, by part id.
+fn posed_parts(item: &CompiledItem, pose: &Pose) -> std::collections::BTreeMap<String, Vec<[f64; 3]>> {
+    let posed = item.structure.build_geometry().expect("the item builds").apply_pose(pose);
+    let vertices: Vec<[f64; 3]> = posed.mesh().vertices().iter().map(|p| p.to_array()).collect();
+    let indices = posed.mesh().indices();
+    let mut out = std::collections::BTreeMap::new();
+    for r in posed.ranges() {
+        let mut used: Vec<u32> = indices[r.first_triangle * 3..(r.first_triangle + r.triangle_count) * 3].to_vec();
+        used.sort_unstable();
+        used.dedup();
+        out.insert(item.structure.parts()[r.part_index].id().to_owned(), used.iter().map(|&i| vertices[i as usize]).collect());
+    }
+    out
+}
+
+/// The hand test's measure (2026-11-29): lung points beyond the ribs' sideways extent at their own height, in 10 mm
+/// slices of +Y (up). Returns how many and the worst distance.
+fn beyond_the_ribs(ribs: &[[f64; 3]], lung: &[[f64; 3]]) -> (usize, f64) {
+    let mut range: std::collections::BTreeMap<i64, (f64, f64)> = std::collections::BTreeMap::new();
+    for p in ribs {
+        let e = range.entry((p[1] / 10.0).floor() as i64).or_insert((f64::INFINITY, f64::NEG_INFINITY));
+        e.0 = e.0.min(p[0]);
+        e.1 = e.1.max(p[0]);
+    }
+    let (mut count, mut worst) = (0, 0.0_f64);
+    for p in lung {
+        if let Some(&(lo, hi)) = range.get(&((p[1] / 10.0).floor() as i64)) {
+            let out = (lo - p[0]).max(p[0] - hi);
+            if out > 0.0 {
+                count += 1;
+                worst = worst.max(out);
+            }
+        }
+    }
+    (count, worst)
+}
+
+/// Lung points under the diaphragm: in a 4 mm column of X and Z, a lung point lower than the diaphragm's highest point
+/// there by more than `slack`. The diaphragm is a sheet, so this is the test a sheet allows.
+fn under_the_diaphragm(diaphragm: &[[f64; 3]], lung: &[[f64; 3]], slack: f64) -> (usize, f64) {
+    let key = |p: &[f64; 3]| ((p[0] / 4.0).floor() as i64, (p[2] / 4.0).floor() as i64);
+    let mut top: std::collections::HashMap<(i64, i64), f64> = std::collections::HashMap::new();
+    for p in diaphragm {
+        let e = top.entry(key(p)).or_insert(f64::NEG_INFINITY);
+        *e = e.max(p[1]);
+    }
+    let (mut count, mut worst) = (0, 0.0_f64);
+    for p in lung {
+        if let Some(&y) = top.get(&key(p)) {
+            if y - p[1] > slack {
+                count += 1;
+                worst = worst.max(y - p[1]);
+            }
+        }
+    }
+    (count, worst)
+}
+
+#[test]
+fn the_lungs_stay_inside_the_ribs_and_above_the_diaphragm_at_rest_and_at_full_inspiration() {
+    let item = compile("Beat(say: \"At rest the lungs are small.\"), Beat(say: \"Breathe in.\", do: [Breathe(In)])").unwrap();
+    let t = &item.structure.timelines()[0];
+    let full_at = t.beats()[1].start + BREATH_S + 0.5;
+    for (when, time) in [("rest", 1.0), ("halfway through the breath in", full_at - 0.5 - 0.5 * BREATH_S), ("full inspiration", full_at)] {
+        let parts = posed_parts(&item, &t.pose_at(time));
+        let ribs: Vec<[f64; 3]> = parts.iter().filter(|(id, _)| id.ends_with("-rib")).flat_map(|(_, p)| p.iter().copied()).collect();
+        for lung in ["right-lung", "left-lung"] {
+            let (beyond, worst) = beyond_the_ribs(&ribs, &parts[lung]);
+            let (under, deepest) = under_the_diaphragm(&parts["diaphragm"], &parts[lung], 0.0);
+            eprintln!("{when}, {lung}: {beyond} points beyond the ribs (worst {worst:.1} mm), {under} under the diaphragm (deepest {deepest:.1} mm)");
+            assert_eq!(beyond, 0, "{lung} at {when}: {beyond} points beyond the ribs, worst {worst:.1} mm");
+            assert_eq!(under, 0, "{lung} at {when}: {under} points under the diaphragm, deepest {deepest:.1} mm");
+        }
+    }
 }

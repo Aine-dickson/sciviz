@@ -30,22 +30,22 @@ Context bodies from BodyParts3D: 42 (0 capped; 5 with stray fragments dropped, a
   right-sixth-costal-cartilage (FJ3343): 6 stray fragment(s) of 6 faces in all dropped (0.39 % of the source's faces)
   right-seventh-costal-cartilage (FJ3345): 3 stray fragment(s) of 3 faces in all dropped (0.12 % of the source's faces)
   diaphragm (FJ3131): 5 stray fragment(s) of 27 faces in all dropped (0.04 % of the source's faces)
-right-lung: 10 segments, 7892 faces, 3 caps (3.32 % of the surface), volume 3223 cm3
-left-lung: 10 segments, 6186 faces, 2 caps (3.60 % of the surface), volume 3335 cm3
+right-lung: 10 segments, 7892 faces, 3 caps (3.49 % of the surface), volume 1280 cm3
+left-lung: 10 segments, 6186 faces, 2 caps (4.12 % of the surface), volume 919 cm3
 
 Frame: source z is up, anterior is source -y; left ventricle is 49.6 mm to the patient's left of the right atrium; the sternum is 104.2 mm in front of the descending aorta
 
 Joins between neighbouring segments (least distance between their vertices):
   worst 2.50 mm (limit 2.5 mm)
 Hilum: BodyParts3D structures to the fitted lung (least vertex distance):
-  right-main-bronchus            to right-lung: 1.2 mm
-  right-pulmonary-artery         to right-lung: 0.3 mm
-  right-superior-pulmonary-vein  to right-lung: 1.4 mm
-  right-inferior-pulmonary-vein  to right-lung: 0.8 mm
-  left-main-bronchus             to left-lung: 0.5 mm
+  right-main-bronchus            to right-lung: 0.7 mm
+  right-pulmonary-artery         to right-lung: 1.0 mm
+  right-superior-pulmonary-vein  to right-lung: 5.2 mm
+  right-inferior-pulmonary-vein  to right-lung: 1.6 mm
+  left-main-bronchus             to left-lung: 0.6 mm
   left-pulmonary-artery          to left-lung: 0.5 mm
-  left-superior-pulmonary-vein   to left-lung: 3.8 mm
-  left-inferior-pulmonary-vein   to left-lung: 1.9 mm
+  left-superior-pulmonary-vein   to left-lung: 1.1 mm
+  left-inferior-pulmonary-vein   to left-lung: 0.7 mm
 Centreline points (after rounding, in the final frame) outside their closed body: 0
 The circulation file validates.
 The figure of eight, as one closed lap: 13 steps.

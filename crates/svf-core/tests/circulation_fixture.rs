@@ -87,7 +87,7 @@ fn the_frame_puts_the_heart_on_the_left_the_head_up_and_the_front_forward() {
 }
 
 #[test]
-fn closed_volumes_are_near_the_stated_ones_and_the_lungs_are_litres() {
+fn closed_volumes_are_near_the_stated_ones_and_the_lungs_fill_the_chest() {
     let (file, _) = load();
     for s in &file.segments {
         let stated = s.stated_volume.unwrap();
@@ -95,6 +95,8 @@ fn closed_volumes_are_near_the_stated_ones_and_the_lungs_are_litres() {
     }
     for id in ["right-lung", "left-lung"] {
         let v = file.context.iter().find(|c| c.id == id).unwrap().volume / 1000.0;
-        assert!((1500.0..3500.0).contains(&v), "{id}: {v} cm3");
+        // The lungs fill this man's chest as drawn (circulation_adapt measures it at 4.3 litres with the heart), so each
+        // is about a litre, not the 1.5 to 3.5 litres of the first fit, which bulged out of the ribs.
+        assert!((750.0..2000.0).contains(&v), "{id}: {v} cm3");
     }
 }
