@@ -457,7 +457,9 @@ fn the_lungs_stay_inside_the_ribs_and_above_the_diaphragm_at_rest_and_at_full_in
         for lung in ["right-lung", "left-lung"] {
             let (beyond, worst) = beyond_the_ribs(&ribs, &parts[lung]);
             let (under, deepest) = under_the_diaphragm(&parts["diaphragm"], &parts[lung], 0.0);
-            eprintln!("{when}, {lung}: {beyond} points beyond the ribs (worst {worst:.1} mm), {under} under the diaphragm (deepest {deepest:.1} mm)");
+            let low = |pts: &[[f64; 3]]| pts.iter().map(|p| p[1]).fold(f64::INFINITY, f64::min);
+            let high = |pts: &[[f64; 3]]| pts.iter().map(|p| p[1]).fold(f64::NEG_INFINITY, f64::max);
+            eprintln!("{when}, {lung}: {beyond} points beyond the ribs (worst {worst:.1} mm), {under} under the diaphragm (deepest {deepest:.1} mm); lowest {:.1} mm, highest {:.1} mm, lift {:.1} mm", low(&parts[lung]), high(&parts[lung]), t.pose_at(time).parts[item.structure.part_index(lung).unwrap()].offset[1]);
             assert_eq!(beyond, 0, "{lung} at {when}: {beyond} points beyond the ribs, worst {worst:.1} mm");
             assert_eq!(under, 0, "{lung} at {when}: {under} points under the diaphragm, deepest {deepest:.1} mm");
         }

@@ -67,6 +67,10 @@ reproduces the numbers that matter and asserts them.
     - the two lungs at least 10 mm apart.
   - **Fallback if the checks fail:** lungs built from BP3D's own chest space, scored lower for form, and said so in the
     item. This is the main risk of the whole item.
+  - **Amended after the hand test (2026-11-29): the lungs must also stay inside the chest wall.** The fit and the push
+    now see the chest cavity as well as the organs, the fit may stretch each lung along each axis and aims to fill its
+    side of the cavity, and the push is a smooth field. The decision, the new acceptance figures and their reasons are in
+    "Chest wall (D2 amended)" at the end of this file.
 - **D3. A circulation model: a directed graph, of which the tract is the linear case.**
   - **Name:** the new module is `svf_core::circulation`, not `circuit`, because `kits::circuit` is the electrical kit.
   - `CirculationFile` records, as `TractFile` does for the digestive tract, every fact about the derivation:
@@ -352,7 +356,7 @@ fallback in D2 and record that.
 
 **Hand-test findings (2026-11-29):**
 
-- **A lung pokes out of the rib cage.** The user saw a see-through lung outline outside the chest. Measured on the fixture
+- **A lung pokes out of the rib cage.** *Resolved the same day: see "Chest wall (D2 amended)" below.* The user saw a see-through lung outline outside the chest. Measured on the fixture
   (rough test: lung points beyond the ribs' lateral extent at the same height, 10 mm slices): the left lung has 928 of 3,097
   points outside, worst 51 mm; the right 555 of 3,952, worst 18 mm. D2 pushes the lungs out of the ribs, heart and diaphragm but
   never keeps them inside the chest wall. This changes D2 (add an inside-the-rib-cage constraint; it may not hold with the
@@ -363,6 +367,9 @@ fallback in D2 and record that.
   with an index tie-break on an unstable sort. **Not yet timed or hand-checked**; the explorer exe was locked, so the release
   binary was not rebuilt.
 - **Rest at time 0.** The settle moment was 0.1 s; it is now 1 ms, so the story starts at rest.
+- **Stills and particles.** Stills do show particles; the item simply has none at most of the chosen moments (blood and
+  air run in short flows: 8 particles at 13 s, 9 at 66 s, none at 0, 20, 40, 52 or 100 s). At 66 s they are faint behind
+  the see-through ribs and lungs, which is the hand test's visibility question.
 
 **Performance, measured (2026-11-29, `SVF_PROFILE=1` prints per-frame ms; scene is 315,200 triangles):**
 
@@ -373,4 +380,122 @@ fallback in D2 and record that.
 - **Still too slow to play smoothly:** about 175 ms (pose 43, upload 131) plus 62 ms overlay per frame, so about 4 frames a
   second. The upload re-derives smooth normals for the whole mesh and rebuilds every buffer on every frame
   (`with_smooth_normals`, `replace_coloured_mesh_rgba`). A real fix keeps the unmoving parts on the GPU and moves parts by a
-  per-part transform: a renderer design decision, **needs Opus**.
+  per-part transform: a renderer design decision, **needs Opus**. *Done the same day: see "Performance: the part path"
+  below (52.7 frames a second playing, 54.5 turning the camera).*
+
+**Chest wall (D2 amended, 2026-11-29, Opus; report in `docs/evidence/c7-circulation/fit-report.txt`):**
+
+- **The decision: an inside-the-chest constraint, built as a closed cavity.** The ribs are thin bars with gaps between
+  them, so "inside the ribs" needs a surface. The tool builds one on its 2 mm grid:
+  - the **wall** is the rib cage concept (24 ribs, 14 costal cartilages, manubrium, body of sternum, xiphoid), the
+    thoracic vertebral column (FMA9140, 12 vertebrae and 11 discs, newly unpacked into `datasets/bodyparts3d/circ-obj/`)
+    and the diaphragm, each filled and with its surface cells marked;
+  - the **thoracic inlet** (both first ribs and cartilages, the manubrium, the first thoracic vertebra) is closed by a
+    flat cap in the plane that best fits that ring (rms 6.5 mm off the plane, tilted 36 degrees), inside the ring's
+    outline. The lung apex may not rise through it; a real apex rises a little above the front of the first rib, so this
+    is slightly strict at the apex;
+  - the **cavity** is the space a ball can sweep inside the wall without passing out between the ribs: the smallest ball
+    that cannot pass is found by trying radii from 4 mm up (a flood fill from the grid's edge must not reach the heart's
+    centre). It is **12 mm**; the cavity it sweeps is **4.34 litres** with the heart and mediastinum. A per-slice
+    convex hull was rejected: horizontal slices of slanted ribs are scattered dots, and a hull bridges the spine.
+- **What the measurement showed.** This man's chest (BodyParts3D) is much smaller than the HRA man's: the free space
+  in the cavity, less the organs, is 1,843 cm3 right of the spine's middle and 1,914 cm3 left. The first fit's lungs
+  (6.4 litres) could not fit, and a similarity fit alone cannot fill this chest and keep the hilum: requiring every vertex
+  inside drove the shared scale to 0.66 (lungs of 0.5 litres each) and broke the hilum anchors. A radial squeeze about
+  the hilum or the lung's centre was tried and rejected: a lung is not star-shaped about any point, and the squeeze
+  shrank whole sectors (to 0.29).
+- **The fit as built.** Per lung, a stretch along each BodyParts3D axis is added to the shared scale, turn and shift
+  (`W_STRETCH`), and the cost gains the chest wall (outside the cavity counts as an obstacle), a fill term (each lung's
+  volume against 90 % of the free space on its side, `W_FILL`) and heavier anchors (`W_ANCHOR` 10). The push is now a
+  smooth field: every vertex takes the Gaussian-weighted mean move of its neighbours (14 mm, out to 35 mm) and a whole
+  step a round. The old rule, a vertex inside an obstacle taking its own move when larger, turned 105 and 55 faces over
+  once the push had to move 20 mm; the smooth field turns none.
+- **Result (all checks pass; a rerun gives byte-identical OBJs and report):** shared scale 0.986; turn 9.0 and 13.7
+  degrees; stretch right 1.048, 0.997, 0.860 and left 0.871, 0.984, 0.889 (x, y, z). Before the push 30 % and 37 % of
+  the vertices are inside an organ or outside the cavity, the left lung 16.8 mm beyond the ribs; after it **0 vertices
+  outside the cavity, 0 beyond the ribs' lateral extent at their height, 0 faces turned over**. Push: rms 5.7 and 8.8 mm,
+  99th percentile 18.0 and 24.6 mm, maximum 23.3 and 25.9 mm. Exact check against the meshes: at most 3 vertices inside,
+  0.70 mm deep. Volumes 1,247 and 887 cm3 (2.1 litres with tissue); after capping in `circulation_write` 1,280 and 919.
+  The lungs are 20 mm apart.
+- **Acceptance, amended with reasons:**
+  - **new:** no lung vertex outside the cavity (by the grid) and none beyond the ribs' lateral extent at its height (the
+    hand test's measure), and no face turned over by the push. The turned-face count replaces size limits as the guard
+    against distortion: the push now does real shape work, conforming one man's lungs to another man's chest;
+  - push rms **10 mm**, 99th percentile **30 mm**, maximum **30 mm** (were 2, 5 and 15 mm, set when the push only cleared
+    small overlaps). Measured 8.8, 24.6 and 25.9 mm at worst;
+  - volume of each lung **750 to 2,000 cm3** (was 1,500 to 3,500): the free space on each side is about 1,900 cm3, so
+    3,500 was impossible; below 750 the lung leaves a visible gap at the wall;
+  - hilum anchors within 7 mm at the median, **except the left inferior pulmonary vein, 25 mm** (measured 21.5 mm).
+    Holding it at 7 mm pushes the left lung 20 to 30 mm out of this man's narrow left chest; the circulation writer's
+    hilum check still finds that vein 0.7 mm from the left lung, so the vessel does meet the lung in the picture. The
+    other seven anchors are 2.2 to 6.1 mm;
+  - unchanged: exact check no deeper than one cell; lungs at least 10 mm apart.
+- **Fixtures regenerated:** `circulation_adapt` then `circulation_write`; every write check passes (hilum 0.5 to 5.2 mm,
+  joins 2.50 mm, centrelines inside). A rerun of the writer is byte-identical, after a fix: the writer counted its own
+  output files as uncommitted changes, so the second run wrote `tool_commit: "...+uncommitted"`. It now leaves its two
+  outputs out of that check.
+- **The kit (rest and breath), reconsidered.** The drawn lungs are 2.2 litres with tissue, smaller than a typical adult's,
+  because they fill this man's chest as drawn. Kept: the authored geometry is full inspiration, and rest is
+  `REST_LUNG_SCALE` 0.77 of it (0.46 of the volume, near the textbook ratio of resting to full lung air, about 2.4 to 6
+  litres, citation owed). Changed:
+  - **rest now scales each lung about the top of its bounding box** (a `Grow` about the box centre plus a `Move` up by
+    `(1 - 0.77)` times the half-height, 22.3 mm). The apex stays (163.0 mm), the base rises 44.7 mm (right lung, lowest
+    point -31.2 mm at full inspiration and 13.5 mm at rest), as a real lung's base follows the diaphragm. Scaled about the centre, the raised diaphragm cut up to 26 mm into the resting lungs;
+  - **`DIAPHRAGM_MM` is 25 mm** (was 30): with 30 mm the diaphragm still cut 3.4 mm into the resting right lung;
+  - the air ball in each lung is centred where the box centre is at rest and sized to stay inside the lung through the
+    whole breath (tested at every 0.2 s against the lung as posed then and at rest);
+  - notes and fidelity text updated (`item-output-bar.md` row).
+- **Tests:** `the_lungs_stay_inside_the_ribs_and_above_the_diaphragm_at_rest_and_at_full_inspiration` (new, in
+  `tests/circulation_item.rs`): at rest, halfway through a breath in and at full inspiration, no lung point beyond the
+  ribs' lateral extent at its height (10 mm slices) and none under the diaphragm (4 mm columns). Checked by breaking:
+  without the lift 1,322 right-lung points are under the diaphragm; with 30 mm, 15. The lung-volume bounds in
+  `tests/circulation_fixture.rs` follow the new acceptance. The svf-core suite passes (510 in the library, all
+  integration suites).
+- **Not verified:** the cavity check at rest is by the tests' measures (ribs and diaphragm), not by the cavity itself,
+  which needs `datasets/` (the tool checks it at full inspiration). The hand test of the new lungs is the user's.
+
+**Performance: the part path (2026-11-29, Opus; numbers in `docs/evidence/c7-circulation/render-compare.txt`):**
+
+- **The decision: keep the authored mesh on the GPU and move parts by a map each.** Every action the engine has (`Move`,
+  `Grow`, `Turn` with or without a hinge, on a part or a group body) moves a part rigidly with one scale, so each part's
+  pose is one affine map. The core gives the maps (`StructureGeometry::part_matrices`, the same map `pose_point` applies;
+  it stays graphics-free); the renderer uploads the whole structure once (`set_part_mesh`, smooth normals worked out
+  once) and each frame writes only a table of one map, normal matrix (inverse transpose), colour and opacity per part
+  (`set_part_frame`; vertex shader `mesh_parts.wgsl`). Opaque parts draw as runs of the static index buffer, in the
+  same triangle order as before; particles are a small mesh drawn after them, as before. See-through triangles are
+  sorted farthest first by a stable radix sort that gives the same order as the old comparison sort (tested), and only
+  when the camera or a see-through part moved. Rejected: rebuilding only the moving parts' buffers (still the whole
+  normals and sort, and the ribs, lungs and diaphragm are a large share of the triangles) and order-independent
+  transparency (it changes the picture).
+- **The overlay**, the other half of the cost: labels and dotted leaders cast rays against the picture. Rays are now cast
+  in each part's own frame against the authored mesh (`first_hit_posed`), so nothing is posed per frame, through a tree of
+  boxes per part built on first use (same nearest hit and the same tie rule as testing every triangle in order; checked on
+  the real item against the linear scan). Label anchors read a per-part cache instead of copying every vertex per label.
+  `intersect_mesh_range` indexed its range by skipping through every earlier triangle; it now slices.
+- **With a section** the scene still builds one posed and cut mesh (the cut changes the triangles), drawn by the old
+  whole-mesh path. Sections are not used while playing.
+- **Measured** (`SVF_BENCH=play:8` or `orbit:5`, window 1280x800, integrated AMD GPU, Vulkan; mean ms per frame):
+
+  | Case | Before: frames/s (clock, overlay, render) | After: frames/s (clock, overlay, render) |
+  |---|---|---|
+  | Circulation item, playing from 12 s | 3.2 (185, 85, 18) | **52.7** (0.4, 1.6, 16.6) |
+  | Circulation item, camera turning | 6.3 (0, 137, 18) | **54.5** (0, 2.4, 15.5) |
+  | Digestive item, playing | 47.6 (17.4, 1.1, 2.3) | 292 (0.3, 0.5, 2.4) |
+  | Digestive item, camera turning | 259 | 331 |
+  | Heart (Rodero, no timeline), camera turning | 855 | 857 |
+  | Simple circuit item, playing | 20.6 (42.1, 1.6, 3.8) | 226 (0.2, 0.5, 3.5) |
+  | Water reaction item, playing | 251 | 495 |
+
+  On the circulation item the render time left (about 16 ms) is mostly the GPU blending 300,000 see-through triangles and
+  the per-frame sort when the lungs move; the target of 30 frames a second is met with room.
+- **Nothing visibly changed:** 19 stills (the 8 moments of the item, a turned view, two with particles, the digestive,
+  circuit, water and salt items, the heart, a peeled cockroach and a cut stem) from the old renderer (3b3c18c) and the new
+  one: 15 are identical to the pixel, 4 differ by at most 2 of 255 on single pixels (f32 rounding of the map). New stills
+  of the item are `docs/evidence/c7-circulation/item-*-chest-wall.png`.
+- **Tests:** core (part maps and the posed ray cast against posing every vertex, on a grouped and hinged structure and on
+  the real item at rest, mid-breath and full); render (radix order, index runs, normal matrix and packing); explorer (the
+  part frame against the posed mesh: positions, colours, opacities, hidden parts, particles; checked by breaking the map
+  and the opacity).
+- **Not verified:** the kidney probe has no Explorer path to time (its VTK export is POLYDATA, which `--vtk` refuses); the
+  non-structure render paths are unchanged code. Frame rates were measured on this machine only, and the hand feel of
+  playback and rotation is the user's to judge.
