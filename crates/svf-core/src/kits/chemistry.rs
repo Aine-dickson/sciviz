@@ -406,7 +406,7 @@ impl ChemistryKit {
                 c.dissolved += ions;
             }
             Verb::Close(id) | Verb::Open(id) => return Err(invalid(format!("'{id}' is not a switch"))),
-            Verb::Flow { .. } => return Err(invalid("Flow is a biology verb".to_owned())),
+            Verb::Flow { .. } | Verb::Breathe(_) => return Err(invalid(format!("{verb:?} is a biology verb"))),
         }
         Ok(out)
     }

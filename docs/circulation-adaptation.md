@@ -299,3 +299,35 @@ fallback in D2 and record that.
   geometry), and the HRA intrapulmonary bronchi are not in the file (D1 said "HRA bronchi"; the main bronchi from BP3D meet
   the lungs at the hilum, and the lung is drawn solid). That is a reduction of D1 for B5 to judge. The file has 5.7 MB because
   the rib cage is 41 separate bodies, each able to turn on its own for `Breathe`.
+
+**B5 results (2026-11-29, `svf_core::kits::circulation`, tests in `tests/circulation_item.rs`):**
+
+- **Shape.** A fourth kit beside circuit, chemistry and biology, because it reads a different file. The item names
+  `Circulation(id, file)`; the verbs are `Flow(food: "blood" | "air", along: [...])` (the existing variant) and the new
+  `Breathe(In)` and `Breathe(Out)`. `item.rs` now sends objects to a kit by which of the four lists is non-empty;
+  mixing is still refused. The digestive kit and its 8 tests are unchanged.
+- **Blood.** `Flow` is checked by `CirculationFile::route` (the three rules of B4), so the errors name the pair and what
+  follows. Each passage is one `Flow` action along its stored centreline at 100 mm/s, coloured from the segment's blood
+  state (red when rich, blue when poor) with the key "Oxygen-rich blood" or "Oxygen-poor blood"; the author names no colour.
+  At an exchange the item pauses for 2 s and shows a key line "Lung capillaries (not drawn from data)" (or "Body
+  capillaries ..."); the lungs are highlighted for the first. **This replaces D4's "fade out and back in":** the engine's
+  `Flow` has no fade, and a named pause is clearer and honest.
+- **Rest and full inspiration (the open point from B2).** The authored geometry is **full inspiration**: the lungs were
+  fitted pushed out of the ribs and diaphragm as drawn. So rest is derived from it, set over 0.1 s at the start of the
+  story: the lungs at 0.77 of their drawn size about their own bounding-box centres (about 2.9 against 6.4 litres with
+  tissue), each rib turned 6 degrees down, the diaphragm 30 mm up. `Breathe(In)` returns to the authored geometry and
+  `Breathe(Out)` goes back, 4 s each. **State rule:** a breath in only from rest and a breath out only after one in.
+  Amounts are chosen, in the item's notes, citation owed.
+- **Ribs.** Each of the 24 ribs turns about the line through its two ends (the end nearer the spine is the hinge), signed so
+  that the middle of the rib rises. The ends stay where the rib meets the spine and its cartilage, so nothing tears. For 6
+  degrees the middle rises 1.4 to 2.8 mm for ribs 2 to 11, 0.8 mm for the twelfth and 0.04 to 0.08 mm for the first (which is
+  nearly fixed in a real chest too); the lower ribs also swing out by up to 2 mm, the upper ones hardly. **The motion is
+  small**; if the hand test finds it too small to see, raise `RIB_TURN_DEG` and check the lift test's limits.
+- **Air.** In: down the trachea (a flow to each side), on down each main bronchus carried on to the lung's centre, then
+  24 particles wander inside a ball in the lung for the rest of the breath, then vanish. Out is the same paths backwards in
+  the opposite order. The ball is inside the lung at its rest size (checked by the winding number at every 0.2 s).
+- **Limits.** The two bronchi differ in length, so air reaches the shorter side's lung a moment before the spread starts. The
+  diaphragm is rigid (F0 behaviour). The sternum and cartilages stay still. The HRA bronchi inside the lungs are not drawn.
+- **Checked by breaking:** blood colour taken from the wrong state fails the colour test; allowing two breaths in a row
+  fails the breath-state test; a lung ball twice too big fails the air-in-lung test; no pause at an exchange fails the pause
+  test; no rest state fails the rest-and-full test.
