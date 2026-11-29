@@ -412,13 +412,29 @@ pub struct PartRange {
 }
 
 /// Merged recipe geometry for a set of parts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct StructureGeometry {
     mesh: TriangleMesh3,
     colours: Vec<[f64; 3]>,
     ranges: Vec<PartRange>,
-    /// The box round each range's triangles, worked out on first use (the mesh never changes after construction).
-    boxes: std::sync::OnceLock<Vec<([f64; 3], [f64; 3])>>,
+    /// Each range's vertices and box, worked out on first use (the mesh never changes after construction).
+    cache: std::sync::OnceLock<PartCache>,
+}
+
+/// Two geometries are equal when their mesh, colours and ranges are; the cache is worked out from those.
+impl PartialEq for StructureGeometry {
+    fn eq(&self, other: &Self) -> bool {
+        self.mesh == other.mesh && self.colours == other.colours && self.ranges == other.ranges
+    }
+}
+
+/// What a pose, a ray or a label needs to know about each range of a [`StructureGeometry`], worked out once.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartCache {
+    /// The vertices each range's triangles use, ascending, no repeats.
+    pub(crate) used: Vec<Vec<u32>>,
+    /// The box round each range's vertices (`lo`, `hi`); infinite for a range with no triangles.
+    pub(crate) boxes: Vec<([f64; 3], [f64; 3])>,
 }
 
 impl StructureGeometry {
@@ -427,43 +443,12 @@ impl StructureGeometry {
     /// thousands of triangles can answer a ray in a fraction of a millisecond.
     #[must_use]
     pub fn first_hit(&self, ray: &crate::ray::Ray3) -> Option<crate::ray::RayHit3> {
-        let boxes = self.boxes.get_or_init(|| {
-            let vertices = self.mesh.vertices();
-            let triangles: Vec<[u32; 3]> = self.mesh.triangles().collect();
-            self.ranges
-                .iter()
-                .map(|r| {
-                    let mut lo = [f64::INFINITY; 3];
-                    let mut hi = [f64::NEG_INFINITY; 3];
-                    for t in &triangles[r.first_triangle..r.first_triangle + r.triangle_count] {
-                        for &i in t {
-                            let p = vertices[i as usize].to_array();
-                            for a in 0..3 {
-                                lo[a] = lo[a].min(p[a]);
-                                hi[a] = hi[a].max(p[a]);
-                            }
-                        }
-                    }
-                    (lo, hi)
-                })
-                .collect()
-        });
+        let boxes = &self.cache().boxes;
         let o = ray.origin().to_array();
         let d = ray.direction().to_vector().to_array();
         let mut order: Vec<(f64, usize)> = Vec::new();
         for (k, (lo, hi)) in boxes.iter().enumerate() {
-            let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
-            let mut inside = true;
-            for a in 0..3 {
-                if d[a].abs() < 1e-300 {
-                    inside &= o[a] >= lo[a] - 1e-6 && o[a] <= hi[a] + 1e-6;
-                } else {
-                    let (u, v) = ((lo[a] - 1e-6 - o[a]) / d[a], (hi[a] + 1e-6 - o[a]) / d[a]);
-                    t0 = t0.max(u.min(v));
-                    t1 = t1.min(u.max(v));
-                }
-            }
-            if inside && t0 <= t1 {
+            if let Some(t0) = ray_box_entry(o, d, *lo, *hi) {
                 order.push((t0, k));
             }
         }
@@ -481,6 +466,39 @@ impl StructureGeometry {
             }
         }
         best
+    }
+
+    /// Each range's vertices and box (see [`PartCache`]).
+    pub(crate) fn cache(&self) -> &PartCache {
+        self.cache.get_or_init(|| {
+            let vertices = self.mesh.vertices();
+            let indices = self.mesh.indices();
+            let mut used_all = Vec::with_capacity(self.ranges.len());
+            let mut boxes = Vec::with_capacity(self.ranges.len());
+            for r in &self.ranges {
+                let mut used: Vec<u32> = indices[r.first_triangle * 3..(r.first_triangle + r.triangle_count) * 3].to_vec();
+                used.sort_unstable();
+                used.dedup();
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for &i in &used {
+                    let p = vertices[i as usize].to_array();
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(p[a]);
+                        hi[a] = hi[a].max(p[a]);
+                    }
+                }
+                used_all.push(used);
+                boxes.push((lo, hi));
+            }
+            PartCache { used: used_all, boxes }
+        })
+    }
+
+    /// The box round each range's vertices, `(lo, hi)`, one per entry of [`Self::ranges`].
+    #[must_use]
+    pub fn range_boxes(&self) -> &[([f64; 3], [f64; 3])] {
+        &self.cache().boxes
     }
 
     #[must_use]
@@ -505,6 +523,23 @@ impl StructureGeometry {
             .find(|r| triangle >= r.first_triangle && triangle < r.first_triangle + r.triangle_count)
             .map(|r| r.part_index)
     }
+}
+
+/// Where a ray (origin `o`, direction `d`) enters the box `lo`..`hi` (0 if it starts inside), or `None` if it misses.
+/// The box is grown by a micrometre so a face lying in its plane still counts.
+pub(crate) fn ray_box_entry(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    let mut inside = true;
+    for a in 0..3 {
+        if d[a].abs() < 1e-300 {
+            inside &= o[a] >= lo[a] - 1e-6 && o[a] <= hi[a] + 1e-6;
+        } else {
+            let (u, v) = ((lo[a] - 1e-6 - o[a]) / d[a], (hi[a] + 1e-6 - o[a]) / d[a]);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+        }
+    }
+    (inside && t0 <= t1).then_some(t0)
 }
 
 impl Structure {
@@ -762,7 +797,7 @@ impl Structure {
             });
         }
 
-        Ok(StructureGeometry { mesh: TriangleMesh3::new(points, indices)?, colours, ranges, boxes: std::sync::OnceLock::new() })
+        Ok(StructureGeometry { mesh: TriangleMesh3::new(points, indices)?, colours, ranges, cache: std::sync::OnceLock::new() })
     }
 }
 
@@ -842,7 +877,7 @@ impl StructureGeometry {
         colours: Vec<[f64; 3]>,
         ranges: Vec<PartRange>,
     ) -> Self {
-        Self { mesh, colours, ranges, boxes: std::sync::OnceLock::new() }
+        Self { mesh, colours, ranges, cache: std::sync::OnceLock::new() }
     }
 }
 

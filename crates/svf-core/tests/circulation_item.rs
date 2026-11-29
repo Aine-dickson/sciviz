@@ -463,3 +463,50 @@ fn the_lungs_stay_inside_the_ribs_and_above_the_diaphragm_at_rest_and_at_full_in
         }
     }
 }
+
+#[test]
+fn moving_parts_by_their_maps_and_casting_rays_in_each_parts_frame_match_posing_every_vertex() {
+    use svf_core::ray::Ray3;
+    use svf_core::spatial::{WorldPoint3, WorldVector3};
+    use svf_core::structure_animation::apply_matrix;
+    let item = compile("Beat(say: \"At rest the lungs are small.\"), Beat(say: \"Breathe in.\", do: [Breathe(In)])").unwrap();
+    let t = &item.structure.timelines()[0];
+    let base = item.structure.build_geometry().expect("the whole item builds");
+    let mut state = 777u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / f64::from(1u32 << 31) - 0.5
+    };
+    // At rest, halfway through the breath in (lungs, ribs and diaphragm all moving) and full.
+    let full_at = t.beats()[1].start + BREATH_S + 0.5;
+    for time in [1.0, full_at - 0.5 - 0.5 * BREATH_S, full_at] {
+        let pose = t.pose_at(time);
+        let posed = base.apply_pose(&pose);
+        let maps = base.part_matrices(&pose);
+        let idx = base.mesh().indices();
+        let mut worst = 0.0_f64;
+        for (k, r) in base.ranges().iter().enumerate() {
+            for &i in &idx[r.first_triangle * 3..(r.first_triangle + r.triangle_count) * 3] {
+                let want = posed.mesh().vertices()[i as usize].to_array();
+                let got = apply_matrix(&maps[k], base.mesh().vertices()[i as usize].to_array());
+                worst = worst.max(dist(want, got));
+            }
+        }
+        assert!(worst < 1e-9, "at {time} s a vertex is {worst} mm from where posing puts it");
+        let mut hits = 0;
+        for _ in 0..60 {
+            let origin = WorldPoint3::new(next() * 600.0, next() * 600.0, 700.0 + next() * 200.0);
+            let target = [next() * 300.0, next() * 400.0, 0.0];
+            let o = origin.to_array();
+            let ray = Ray3::new(origin, WorldVector3::new(target[0] - o[0], target[1] - o[1], target[2] - o[2])).unwrap();
+            let slow = posed.first_hit(&ray);
+            let fast = base.first_hit_posed(&ray, &maps);
+            assert_eq!(slow.map(|h| h.triangle_index()), fast.map(|h| h.triangle_index()), "at {time} s");
+            if let (Some(a), Some(b)) = (slow, fast) {
+                assert!((a.distance() - b.distance()).abs() < 1e-6);
+                hits += 1;
+            }
+        }
+        assert!(hits > 10, "{hits} of 60 rays hit");
+    }
+}

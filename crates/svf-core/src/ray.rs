@@ -82,6 +82,10 @@ pub struct RayHit3 {
     barycentric: [f64; 3],
 }
 impl RayHit3 {
+    /// The same hit measured along another ray: `distance` and `position` replaced, triangle and weights kept.
+    pub(crate) const fn moved(self, distance: f64, position: WorldPoint3) -> Self {
+        Self { distance, position, ..self }
+    }
     #[must_use]
     pub const fn distance(&self) -> f64 {
         self.distance
@@ -118,8 +122,12 @@ pub fn intersect_mesh_range(ray: &Ray3, mesh: &TriangleMesh3, first: usize, coun
     let direction = ray.direction().to_vector();
     let vertices = mesh.vertices();
     let mut nearest: Option<RayHit3> = None;
+    // Index the range directly: `triangles().skip(first)` walked every triangle before it.
+    let end = (first + count).min(mesh.indices().len() / 3);
+    let indices = &mesh.indices()[(first.min(end)) * 3..end * 3];
 
-    for (offset, [ia, ib, ic]) in mesh.triangles().skip(first).take(count).enumerate() {
+    for (offset, t) in indices.chunks_exact(3).enumerate() {
+        let (ia, ib, ic) = (t[0], t[1], t[2]);
         let triangle_index = first + offset;
         let a = vertices[ia as usize].to_vector();
         let b = vertices[ib as usize].to_vector();
