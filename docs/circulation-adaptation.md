@@ -363,3 +363,14 @@ fallback in D2 and record that.
   with an index tie-break on an unstable sort. **Not yet timed or hand-checked**; the explorer exe was locked, so the release
   binary was not rebuilt.
 - **Rest at time 0.** The settle moment was 0.1 s; it is now 1 ms, so the story starts at rest.
+
+**Performance, measured (2026-11-29, `SVF_PROFILE=1` prints per-frame ms; scene is 315,200 triangles):**
+
+- Per frame before: clock (pose 44 + upload 127) 170 ms, **overlay 820 to 1,270 ms**, render 17 ms. The overlay was the lag:
+  each label and each dotted-leader sample cast a ray against all 315,200 triangles.
+- Fix: `StructureGeometry::first_hit` searches only the parts whose box the ray crosses, nearest first (same answer as
+  `intersect_mesh`, checked on 60 random rays against the real item). Overlay is now about 62 ms.
+- **Still too slow to play smoothly:** about 175 ms (pose 43, upload 131) plus 62 ms overlay per frame, so about 4 frames a
+  second. The upload re-derives smooth normals for the whole mesh and rebuilds every buffer on every frame
+  (`with_smooth_normals`, `replace_coloured_mesh_rgba`). A real fix keeps the unmoving parts on the GPU and moves parts by a
+  per-part transform: a renderer design decision, **needs Opus**.

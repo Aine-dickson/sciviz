@@ -638,7 +638,7 @@ impl StructureScene {
             if let Ok(ray) = camera.ray_from_viewport(pixel[0], pixel[1], size[0], size[1]) {
                 let to_anchor = WorldPoint3::new(anchor[0], anchor[1], anchor[2]).to_vector() - ray.origin().to_vector();
                 let anchor_distance = to_anchor.dot(ray.direction().to_vector());
-                if let Some(hit) = intersect_mesh(&ray, self.geometry.mesh()) {
+                if let Some(hit) = self.geometry.first_hit(&ray) {
                     let blocker = self.geometry.part_of_triangle(hit.triangle_index());
                     let covered = hit.distance() < anchor_distance * (1.0 - LABEL_OCCLUSION_TOLERANCE)
                         && blocker.is_some_and(|b| !within(b, label.part));
@@ -661,7 +661,7 @@ impl StructureScene {
     /// is another part, nearer the eye than the label's anchor.
     pub fn leader_runs_in_front(&self, camera: &Camera3, size: [u32; 2], cover: &LabelCover, at: [f64; 2]) -> bool {
         let Ok(ray) = camera.ray_from_viewport(at[0], at[1], size[0], size[1]) else { return false };
-        let Some(hit) = intersect_mesh(&ray, self.geometry.mesh()) else { return false };
+        let Some(hit) = self.geometry.first_hit(&ray) else { return false };
         let parts = self.structure.parts();
         let Some(first) = self.geometry.part_of_triangle(hit.triangle_index()) else { return false };
         let mut current = Some(first);
@@ -788,7 +788,7 @@ impl StructureScene {
 
     /// The part under the ray in the visible mesh, as a part index.
     pub fn pick(&self, ray: &Ray3) -> Option<usize> {
-        let hit = intersect_mesh(ray, self.geometry.mesh())?;
+        let hit = self.geometry.first_hit(ray)?;
         self.geometry.part_of_triangle(hit.triangle_index())
     }
 

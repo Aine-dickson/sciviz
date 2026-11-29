@@ -107,12 +107,20 @@ impl RayHit3 {
 /// not affect hit detection. A hit at the ray origin is valid.
 #[must_use]
 pub fn intersect_mesh(ray: &Ray3, mesh: &TriangleMesh3) -> Option<RayHit3> {
+    intersect_mesh_range(ray, mesh, 0, mesh.triangles().len())
+}
+
+/// As [`intersect_mesh`], over `count` triangles from `first` only. The hit's triangle index is
+/// still the index in the whole mesh.
+#[must_use]
+pub fn intersect_mesh_range(ray: &Ray3, mesh: &TriangleMesh3, first: usize, count: usize) -> Option<RayHit3> {
     let origin = ray.origin().to_vector();
     let direction = ray.direction().to_vector();
     let vertices = mesh.vertices();
     let mut nearest: Option<RayHit3> = None;
 
-    for (triangle_index, [ia, ib, ic]) in mesh.triangles().enumerate() {
+    for (offset, [ia, ib, ic]) in mesh.triangles().skip(first).take(count).enumerate() {
+        let triangle_index = first + offset;
         let a = vertices[ia as usize].to_vector();
         let b = vertices[ib as usize].to_vector();
         let c = vertices[ic as usize].to_vector();

@@ -349,3 +349,29 @@ fn the_real_item_compiles_with_eight_beats_and_every_rule_holding() {
     assert!(seen > 0);
     Structure::from_ron_with(&item.to_ron(), &read).expect("the compiled item parses with its mesh");
 }
+
+#[test]
+fn the_part_box_search_finds_the_same_first_hit_as_the_whole_mesh_search() {
+    use svf_core::ray::{intersect_mesh, Ray3};
+    use svf_core::spatial::{WorldPoint3, WorldVector3};
+    let item = one_beat("Breathe(In)").unwrap();
+    let geometry = item.structure.build_geometry().expect("the whole item builds");
+    let mut state = 12345u64;
+    let mut next = || {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((state >> 33) as f64) / f64::from(1u32 << 31) - 0.5
+    };
+    let mut hits = 0;
+    for _ in 0..60 {
+        let origin = WorldPoint3::new(next() * 600.0, next() * 600.0, 700.0 + next() * 200.0);
+        let target = [next() * 300.0, next() * 400.0, 0.0];
+        let dir = WorldVector3::new(target[0] - origin.to_array()[0], target[1] - origin.to_array()[1], target[2] - origin.to_array()[2]);
+        let ray = Ray3::new(origin, dir).unwrap();
+        let slow = intersect_mesh(&ray, geometry.mesh());
+        let fast = geometry.first_hit(&ray);
+        assert_eq!(slow.map(|h| h.triangle_index()), fast.map(|h| h.triangle_index()));
+        assert_eq!(slow.map(|h| h.distance()), fast.map(|h| h.distance()));
+        hits += usize::from(slow.is_some());
+    }
+    assert!(hits > 15, "only {hits} of 60 rays hit anything");
+}

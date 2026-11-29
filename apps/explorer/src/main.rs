@@ -1044,15 +1044,22 @@ impl ApplicationHandler for Explorer {
             }
 
             WindowEvent::RedrawRequested => {
+                let t0 = std::time::Instant::now();
                 self.advance_clock();
+                let t1 = std::time::Instant::now();
                 if let Some(size) = self.renderer.as_ref().map(SceneRenderer::surface_size) {
                     self.refresh_overlay(size);
                 }
+                let t2 = std::time::Instant::now();
                 if let Some(renderer) = self.renderer.as_mut() {
                     if let Err(error) = renderer.render() {
                         eprintln!("Render failed: {error}");
                         event_loop.exit();
                     }
+                }
+                if std::env::var_os("SVF_PROFILE").is_some() {
+                    let t3 = std::time::Instant::now();
+                    eprintln!("frame: clock {:.1} ms, overlay {:.1} ms, render {:.1} ms", (t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3);
                 }
             }
 
