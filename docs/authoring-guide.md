@@ -51,7 +51,17 @@ You never write a position, a size or a time. The kit places everything, and the
 - `Tract(id: "digestive-tract", file: "digestive-bp3d.tract.ron")`: the organs from the mouth end of the oesophagus to the
   rectum, as real shapes from one adult male. The file sits next to your item in `fixtures/items/`. Copy the line as it is.
 
-An item uses one kind of object: circuit, chemistry or biology, not a mixture.
+- `Circulation(id: "body", file: "circulation.circulation.ron")`: the airway, the heart, the great vessels, the rib cage,
+  the diaphragm and both lungs. Use `Flow(food: "blood", along: [...])` or `Flow(food: "air", along: [...])` with these
+  names: `trachea`, `right-main-bronchus`, `left-main-bronchus`; `svc`, `ivc-upper`, `ivc-lower`, `ra`, `rv`,
+  `pulmonary-trunk`, `right-pulmonary-artery`, `left-pulmonary-artery`, `right-superior-pulmonary-vein` (and inferior,
+  and the left pair), `la`, `lv`, `ascending-aorta`, `aortic-arch`, `descending-aorta`. Blood goes only to the next linked
+  vessel; the colour comes from the vessel's oxygen state, and the lungs and body capillaries are crossed with a named
+  pause. Start an open route with two names if the first is `la` or `ra` (several vessels reach them). `Breathe(In)`
+  and `Breathe(Out)` move ribs, diaphragm, lungs and air; a breath in comes only from rest, and out only after one in.
+  Parts to label: also `right-lung`, `left-lung`, `diaphragm`. Example: `fixtures/items/breathing-circulation.item.ron`.
+
+An item uses one kind of object: circuit, chemistry, biology (tract) or circulation, not a mixture.
 
 ## 4. The story
 

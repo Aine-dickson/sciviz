@@ -328,3 +328,24 @@ fn other_kits_cannot_be_mixed_in_and_a_missing_file_is_refused_in_words() {
     let no_files = svf_core::item::compile_str("Item(id: \"c\", title: \"t\", subject: Biology, idea: \"i\", reference: \"r\", objects: [Circulation(id: \"body\", file: \"circulation.circulation.ron\")], story: [Beat(say: \"Words here.\")])").unwrap_err().to_string();
     assert!(no_files.contains("cannot read 'circulation.circulation.ron'"), "{no_files}");
 }
+
+#[test]
+fn the_real_item_compiles_with_eight_beats_and_every_rule_holding() {
+    let item = compile_str_with(include_str!("../../../fixtures/items/breathing-circulation.item.ron"), &read).expect("the breathing item compiles");
+    let beats = &item.document.timelines[0].scenes[0].beats;
+    // One beat to set the rest state is not added: rest is set inside the first beat.
+    assert_eq!(beats.len(), 8, "the design's D8 has eight beats");
+    let total: f64 = beats.iter().map(|b| b.length_s.unwrap()).sum();
+    eprintln!("beats: {:?}, total {total:.1} s", beats.iter().map(|b| b.length_s.unwrap()).collect::<Vec<_>>());
+    assert!(total > 30.0 && total < 240.0, "{total}");
+    // Both exchanges are keyed as not drawn from data somewhere in the story.
+    let t = &item.structure.timelines()[0];
+    let mut seen = 0;
+    for step in 0..((t.duration() * 5.0) as u32) {
+        if t.pose_at(f64::from(step) * 0.2).key.iter().any(|k| k.text.contains("not drawn from data")) {
+            seen += 1;
+        }
+    }
+    assert!(seen > 0);
+    Structure::from_ron_with(&item.to_ron(), &read).expect("the compiled item parses with its mesh");
+}

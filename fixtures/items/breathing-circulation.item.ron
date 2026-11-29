@@ -1,0 +1,46 @@
+// Breathing and the two blood loops, written as an item document (docs/circulation-adaptation.md). The circulation kit reads
+// the shapes, the blood states and the centre lines from circulation.circulation.ron. Blood moves only along passages in that
+// file, and its colour follows each vessel's oxygen state; the author names no colour. Shapes: BodyParts3D (CC BY-SA) for the
+// body and HRA lung v1.4 (CC BY 4.0) for the lungs, which come from a different man (see the file's provenance).
+Item(
+    id: "breathing-circulation",
+    title: "Breathing and the two loops of the blood",
+    subject: Biology,
+    idea: "Breathing brings air to the lungs, and the heart pumps blood round two loops: through the lungs to pick up oxygen, then through the body to give it up.",
+    reference: "To be confirmed by the author: textbook account of breathing and the double circulation. The ribs lift and the diaphragm drops to enlarge the chest, which draws air in; blood from the body enters the right atrium, goes through the right ventricle and the pulmonary arteries to the lungs, takes up oxygen, returns by the pulmonary veins to the left atrium, and the left ventricle pumps it through the aorta to the body. Shapes from BodyParts3D (one adult male, data: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html, CC BY-SA) and the HRA 3D Reference Organ for Lung, Male v1.4 (https://doi.org/10.48539/HBM532.KLZD.394, CC BY 4.0).",
+    objects: [
+        Circulation(id: "body", file: "circulation.circulation.ron"),
+    ],
+    story: [
+        Beat(id: Some("overview"),
+             say: "Two systems work together. The airway carries air into the lungs. The heart pumps blood in two loops: one through the lungs, and one through the rest of the body.",
+             label: ["trachea", "right-lung", "left-lung", "ra", "lv"]),
+        Beat(id: Some("breathe-in"),
+             say: "To breathe in, the ribs lift and the diaphragm drops. The chest gets bigger, and air flows down the trachea and the two main bronchi into the lungs, which fill.",
+             do: [Breathe(In)],
+             label: ["diaphragm"]),
+        Beat(id: Some("breathe-out"),
+             say: "To breathe out, the ribs and diaphragm relax. The chest gets smaller and the air is pushed back out along the same tubes.",
+             do: [Breathe(Out)]),
+        Beat(id: Some("to-lungs"),
+             say: "Oxygen-poor blood returns from the body through the venae cavae into the right atrium. The right ventricle pumps it into the pulmonary trunk and out to the lungs.",
+             do: [Flow(food: "blood", along: ["svc", "ra", "rv", "pulmonary-trunk", "right-pulmonary-artery"])],
+             unlabel: ["trachea", "right-lung", "left-lung", "lv", "diaphragm"],
+             label: ["svc", "rv", "pulmonary-trunk"]),
+        Beat(id: Some("lung-exchange"),
+             say: "In the lungs the blood passes through tiny capillaries beside the air. Oxygen crosses into the blood, which turns oxygen-rich as fresh air arrives. The capillaries are too fine for this model, so they are not drawn.",
+             do: [Breathe(In), Flow(food: "blood", along: ["pulmonary-trunk", "left-pulmonary-artery", "left-superior-pulmonary-vein", "la"])]),
+        Beat(id: Some("to-body"),
+             say: "The pulmonary veins carry the oxygen-rich blood to the left atrium. The left ventricle, the strongest chamber, pumps it into the aorta and on towards the body.",
+             do: [Flow(food: "blood", along: ["left-superior-pulmonary-vein", "la", "lv", "ascending-aorta", "aortic-arch", "descending-aorta"])],
+             unlabel: ["svc", "rv", "pulmonary-trunk"],
+             label: ["la", "lv", "aortic-arch"]),
+        Beat(id: Some("body-exchange"),
+             say: "In the body the blood gives up oxygen to the tissues through capillaries, and turns oxygen-poor. These capillaries are not drawn either. The blood then returns to the right atrium and the loop starts again.",
+             do: [Flow(food: "blood", along: ["descending-aorta", "svc", "ra"])]),
+        Beat(id: Some("together"),
+             say: "Both loops run at once, and the heart is the pump for both. Breathing keeps the lungs supplied with fresh air so that the blood arriving there can take up oxygen. The speeds here are slowed and chosen to be easy to follow.",
+             do: [Breathe(Out), Flow(food: "blood", along: ["ra", "rv", "pulmonary-trunk", "right-pulmonary-artery", "right-superior-pulmonary-vein", "la", "lv", "ascending-aorta", "aortic-arch", "descending-aorta", "svc", "ra"])],
+             point_at: ["right-lung", "lv"]),
+    ],
+)

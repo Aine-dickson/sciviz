@@ -331,3 +331,21 @@ fallback in D2 and record that.
 - **Checked by breaking:** blood colour taken from the wrong state fails the colour test; allowing two breaths in a row
   fails the breath-state test; a lung ball twice too big fails the air-in-lung test; no pause at an exchange fails the pause
   test; no rest state fails the rest-and-full test.
+
+**B6 results (2026-11-29, `fixtures/items/breathing-circulation.item.ron`):**
+
+- **The item:** 8 beats, 102.5 s, as D8. Beat 5 (the lung exchange) breathes in while the blood crosses to the left atrium;
+  beat 8 breathes out while one whole closed lap runs. Beats 4 and 6 swap labels with `unlabel`, so no more than about six
+  labels show at once. An open route that starts at `la` is ambiguous (four veins reach it), so beat 6 starts at
+  `left-superior-pulmonary-vein`: the compiler's error found this.
+- **Test:** `the_real_item_compiles_with_eight_beats_and_every_rule_holding` in `tests/circulation_item.rs` (item compiles, 8 beats,
+  length in range, the exchange key appears, the compiled file reads back). The file has 10 tests, all passing.
+- **Screenshots** (`docs/evidence/c7-circulation/item-*.png`, 8 moments, 1600x1200, by `--at`): the breath is visible
+  (lungs larger and diaphragm lower at 20 s than at rest at 30 s), and the captions and labels read. **What the screenshots
+  cannot show:** particles. `--at` stills did not show blood or air (also true of the digestive item's stills), so the
+  flow itself is verified only by the tests (inside the pipe every 0.2 s, colour by state), not by sight.
+- **Things to look at in the hand test:** the lungs and ribs cover the heart in the front view, so blood may be hard to see
+  (the lungs may need to turn more transparent during the blood beats, or the camera to move); the rib motion is small; the
+  left lung looks large beside the heart because both lungs are drawn near full capacity; the labels' leader lines cross the
+  ribs.
+
