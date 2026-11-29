@@ -82,6 +82,26 @@ pub struct Passage {
     pub split_levels: usize,
 }
 
+/// A body that is drawn but that no flow passes through: the lungs, the rib cage, the diaphragm. It has no passage, but
+/// the file records where it came from like any segment, so that the audit trail covers every body in the container.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextBody {
+    /// The body name in the container.
+    pub id: String,
+    pub name: String,
+    pub elements: Vec<String>,
+    pub concept: String,
+    /// The dataset the geometry comes from (`BodyParts3D` or `HRA`).
+    pub source: String,
+    pub welded_vertices: usize,
+    /// Closed volume of the body, and the volume the source states (none where it states none).
+    pub volume: f64,
+    pub stated_volume: Option<f64>,
+    /// What was done to it, in words (fitted, capped), or empty.
+    pub note: String,
+}
+
 /// A capillary bed or other step the data cannot show.
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -107,6 +127,9 @@ pub struct CirculationFile {
     pub segments: Vec<CirculationSegment>,
     pub passages: Vec<Passage>,
     pub exchanges: Vec<Exchange>,
+    /// The bodies drawn beside the segments (older files have none).
+    #[serde(default)]
+    pub context: Vec<ContextBody>,
     pub provenance: Provenance,
 }
 
@@ -167,7 +190,7 @@ impl CirculationFile {
             return Err("a circulation needs at least one segment".to_owned());
         }
         let mut ids = std::collections::HashSet::new();
-        for id in self.segments.iter().map(|s| &s.id).chain(self.exchanges.iter().map(|e| &e.id)) {
+        for id in self.segments.iter().map(|s| &s.id).chain(self.exchanges.iter().map(|e| &e.id)).chain(self.context.iter().map(|c| &c.id)) {
             if !ids.insert(id) {
                 return Err(format!("the id '{id}' is used twice"));
             }
@@ -180,6 +203,11 @@ impl CirculationFile {
             }
             if s.elements.is_empty() {
                 return Err(format!("segment '{}' lists no source elements", s.id));
+            }
+        }
+        for c in &self.context {
+            if c.elements.is_empty() {
+                return Err(format!("context body '{}' lists no source elements", c.id));
             }
         }
         let known = |id: &str, what: &str| self.segment(id).ok_or_else(|| format!("{what} names '{id}', which is not a segment"));
@@ -424,12 +452,38 @@ mod tests {
                 Exchange { id: "lungs".into(), name: "Lungs".into(), from: vec!["pa".into()], to: vec!["pv".into()], note: "not drawn".into() },
                 Exchange { id: "body".into(), name: "Body".into(), from: vec!["ao".into()], to: vec!["vc".into()], note: "not drawn".into() },
             ],
+            context: vec![ContextBody {
+                id: "lung".into(),
+                name: "Lung".into(),
+                elements: vec!["L1".into()],
+                concept: "FMA2".into(),
+                source: "HRA".into(),
+                welded_vertices: 0,
+                volume: 1.0,
+                stated_volume: None,
+                note: "fitted".into(),
+            }],
             provenance: provenance(),
         }
     }
 
     fn along(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn context_bodies_are_checked_and_old_files_without_them_still_read() {
+        let mut f = mini();
+        f.context[0].id = "ra".into();
+        assert!(f.validate().unwrap_err().contains("'ra' is used twice"));
+        let mut f = mini();
+        f.context[0].elements.clear();
+        assert!(f.validate().unwrap_err().contains("lists no source elements"));
+        let mut f = mini();
+        f.context.clear();
+        let text = f.to_ron().unwrap().replace("context: [],", "");
+        assert!(!text.contains("context"));
+        assert_eq!(CirculationFile::from_ron(&text).unwrap(), f);
     }
 
     #[test]

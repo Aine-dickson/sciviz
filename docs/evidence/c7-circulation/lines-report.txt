@@ -25,6 +25,10 @@ lv                             la                             ascending-aorta   
 ascending-aorta                lv                             aortic-arch                       34    71     41.5   46/46        1°  joins   (field line: 10 split levels, Cotangent)
 aortic-arch                    ascending-aorta                descending-aorta                  66    63     93.7   46/46       24°  field   (field line: 1 split levels, Cotangent)
 descending-aorta               aortic-arch                    (far end)                        199   488    340.6   46/46       21°  field   (field line: 1 split levels, Cotangent)
+trachea                        (far end)                      right-main-bronchus              156    82    101.5   46/46        1°  joins   (field line: 17 split levels, Cotangent)
+trachea                        (far end)                      left-main-bronchus               149    90    102.7   46/46        1°  joins   (field line: 15 split levels, Cotangent)
+right-main-bronchus            trachea                        (far end)                        205    71     98.2   46/46        6°  joins   (field line: 36 split levels, Cotangent)
+left-main-bronchus             trachea                        (far end)                        221    65     95.6   46/46        3°  joins   (field line: 23 split levels, Cotangent)
 
 Checks: every inner centreline point is inside its segment's closed body (winding number). A field line is kept if it passes that and splits at most 2 of 64 level sets; otherwise the path runs through the joins (C5 decision D4)
 RESULT: all checks pass

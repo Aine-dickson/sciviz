@@ -262,3 +262,40 @@ fallback in D2 and record that.
   `circulation.circulation.ron` must still combine the fit (B2) and the lines (B3), cover the airway and give the two
   exchanges. Airways have passages but no exchanges and no state, and there is no link between the airway and the lung
   bodies yet.
+
+**Fixture writer results (2026-11-29, `examples/circulation_write.rs`; report in `docs/evidence/c7-circulation/write-report.txt`):**
+
+- **What it writes:** `fixtures/items/circulation-bp3d.svfmesh` (5.7 MB, 64 bodies) and `circulation.circulation.ron` (91 kB),
+  only if every check passes; a rerun is byte-identical. The B3 method and the segment loading moved to
+  `examples/circulation_common/mod.rs`, shared with `circulation_lines`; the first 22 rows of its report are unchanged.
+- **Contents:** 20 segments (17 blood, 3 airway: trachea and both main bronchi from BP3D, per D5), 26 passages, the two
+  exchanges (`lungs`: both pulmonary arteries to the four veins; `body`: the descending aorta to the superior vena cava and
+  the lower part of the inferior vena cava), and 44 **context bodies** (the 41 elements of the rib cage concept, the
+  diaphragm, and the two fitted HRA lungs).
+- **Amendment to B4's file:** `CirculationFile` gained `context: Vec<ContextBody>` (default empty), for bodies that are
+  drawn but have no passage, so that the audit trail covers every body in the container. Validation checks their ids and
+  that they list elements; a test checks old files without the field still read.
+- **Blood state** is set by data: poor for the venae cavae, right heart, pulmonary trunk and arteries; rich for the
+  pulmonary veins, left heart and aorta. The file validates, so it flips only at the two exchanges.
+- **Checks passed:**
+  - Every body closes with no flipped face. The only repair is dropping stray fragments, at most 0.58 % of a body's faces
+    (the right main bronchus, 26 faces); no body needed a cap. The limit of 2 % is the fragment rule's own.
+  - Closed volume within 5 % of the stated one for all 20 segments (measured: -1.0 % to +3.9 %). **The 5 % was set after
+    measuring**; the digestive fixture's test uses 9 %.
+  - Joins between neighbouring segments: worst 2.50 mm, the audit's figure (limit 2.5 mm).
+  - The BP3D hilum structures to the fitted lungs: 0.3 to 3.8 mm (limit 15 mm), so the lungs do meet the vessels and
+    bronchi that D1 joins them to.
+  - Every inner centreline point inside its closed body, in the final frame and after rounding (0 outside).
+  - The frame: the left ventricle 49.6 mm to the patient's left of the right atrium; the sternum 104 mm in front of the
+    descending aorta.
+  - The figure of eight routes as one closed lap (13 steps); trachea to bronchus routes; a flow from the right ventricle
+    to the left atrium is refused.
+- **Airway lines** (new in `circulation_lines`): all four use the join path (field lines split 15 to 36 of 64 levels), with
+  the largest turn 6 degrees. A tube gives a path through its middle by this method, which is all the item needs.
+- **Capping the HRA lungs:** a whole lung is closed by 2 or 3 fan caps, 3.3 % (right) and 3.6 % (left) of its surface, at
+  the hilum side and where HRA segments are missing. The caps are recorded in each lung's note. Volumes with the caps: 3,223
+  and 3,335 cm3 (3,157 and 3,227 by the grid in B2).
+- **Not done:** the airway has no link to the lung bodies (the kit's `Breathe` will spread air into the lungs by
+  geometry), and the HRA intrapulmonary bronchi are not in the file (D1 said "HRA bronchi"; the main bronchi from BP3D meet
+  the lungs at the hilum, and the lung is drawn solid). That is a reduction of D1 for B5 to judge. The file has 5.7 MB because
+  the rib cage is 41 separate bodies, each able to turn on its own for `Breathe`.
