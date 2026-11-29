@@ -43,7 +43,8 @@ fn sha256_of(path: &Path) -> String {
 fn git_commit() -> String {
     let run = |args: &[&str]| process::Command::new("git").args(args).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned());
     let head = run(&["rev-parse", "--short", "HEAD"]).unwrap_or_else(|| "unknown".to_owned());
-    let dirty = run(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    // The files this tool writes do not count: a rerun over its own output must give the same bytes.
+    let dirty = run(&["status", "--porcelain", "--untracked-files=no", "--", ".", ":!fixtures/items/circulation-bp3d.svfmesh", ":!fixtures/items/circulation.circulation.ron"]).is_some_and(|s| !s.is_empty());
     if dirty { format!("{head}+uncommitted") } else { head }
 }
 
