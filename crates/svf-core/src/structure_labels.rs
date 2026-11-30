@@ -10,7 +10,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::structure::{Structure, StructureGeometry};
-use crate::structure_animation::{pose_centre, pose_point, range_vertices_and_centre, Pose};
+use crate::structure_animation::{pose_point, Pose};
 
 /// Which column a label is placed in. Without one, the layout chooses by the
 /// anchor's side of the picture.
@@ -88,12 +88,15 @@ impl Structure {
     /// descendants. `None` when none of them has geometry in it.
     #[must_use]
     pub fn label_anchor(&self, geometry: &StructureGeometry, label: &PartLabel, pose: &Pose) -> Option<[f64; 3]> {
-        let points: Vec<[f64; 3]> = geometry.mesh().vertices().iter().map(|p| p.to_array()).collect();
-        let indices = geometry.mesh().indices();
-        let ranges: Vec<_> = geometry.ranges().iter().filter(|r| self.is_within(r.part_index, label.part)).collect();
+        let vertices = geometry.mesh().vertices();
+        let point = |i: u32| vertices[i as usize].to_array();
+        let cache = geometry.cache();
+        let ranges: Vec<(usize, &crate::structure::PartRange)> =
+            geometry.ranges().iter().enumerate().filter(|(_, r)| self.is_within(r.part_index, label.part)).collect();
         if ranges.is_empty() {
             return None;
         }
+        let centres = geometry.pose_centres(pose);
         let posed = |part: usize, point: [f64; 3], centre: [f64; 3]| match pose.parts.get(part) {
             Some(p) => pose_point(point, centre, p),
             None => point,
@@ -101,45 +104,42 @@ impl Structure {
 
         if let Some(at) = label.at {
             // On a part with geometry the anchor turns and scales with it; on a group it only moves.
-            if let Some(own) = ranges.iter().find(|r| r.part_index == label.part) {
-                let centre = pose_centre(&points, indices, geometry.ranges(), pose, own);
-                return Some(posed(label.part, at, centre));
+            if let Some((own, _)) = ranges.iter().find(|(_, r)| r.part_index == label.part) {
+                return Some(posed(label.part, at, centres[*own]));
             }
             let offset = pose.parts.get(label.part).map_or([0.0; 3], |p| p.offset);
             return Some([at[0] + offset[0], at[1] + offset[1], at[2] + offset[2]]);
         }
 
         // Default: the vertex nearest the centre of the bounding box of everything labelled.
-        let per_range: Vec<(usize, Vec<usize>, [f64; 3])> = ranges
+        let per_range: Vec<(usize, &Vec<u32>, [f64; 3])> = ranges
             .iter()
-            .map(|r| {
-                let (used, _) = range_vertices_and_centre(&points, indices, r);
-                (r.part_index, used, pose_centre(&points, indices, geometry.ranges(), pose, r))
-            })
+            .map(|(k, r)| (r.part_index, &cache.used[*k], centres[*k]))
             .filter(|(_, used, _)| !used.is_empty())
             .collect();
         let mut lo = [f64::INFINITY; 3];
         let mut hi = [f64::NEG_INFINITY; 3];
-        for (_, used, _) in &per_range {
-            for &i in used {
-                for axis in 0..3 {
-                    lo[axis] = lo[axis].min(points[i][axis]);
-                    hi[axis] = hi[axis].max(points[i][axis]);
-                }
+        for (k, _) in &ranges {
+            if cache.used[*k].is_empty() {
+                continue;
+            }
+            for axis in 0..3 {
+                lo[axis] = lo[axis].min(cache.boxes[*k].0[axis]);
+                hi[axis] = hi[axis].max(cache.boxes[*k].1[axis]);
             }
         }
         let middle = [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
         let distance = |p: [f64; 3]| (p[0] - middle[0]).powi(2) + (p[1] - middle[1]).powi(2) + (p[2] - middle[2]).powi(2);
         let mut best: Option<(f64, usize, usize, [f64; 3])> = None; // (distance, vertex, part, part centre)
         for (part, used, centre) in &per_range {
-            for &i in used {
-                let d = distance(points[i]);
-                if best.is_none_or(|(bd, bi, _, _)| d < bd || (d == bd && i < bi)) {
-                    best = Some((d, i, *part, *centre));
+            for &i in used.iter() {
+                let d = distance(point(i));
+                if best.is_none_or(|(bd, bi, _, _)| d < bd || (d == bd && (i as usize) < bi)) {
+                    best = Some((d, i as usize, *part, *centre));
                 }
             }
         }
-        best.map(|(_, i, part, centre)| posed(part, points[i], centre))
+        best.map(|(_, i, part, centre)| posed(part, point(i as u32), centre))
     }
 }
 

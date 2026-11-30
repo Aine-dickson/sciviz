@@ -412,14 +412,208 @@ pub struct PartRange {
 }
 
 /// Merged recipe geometry for a set of parts.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct StructureGeometry {
     mesh: TriangleMesh3,
     colours: Vec<[f64; 3]>,
     ranges: Vec<PartRange>,
+    /// Each range's vertices and box, worked out on first use (the mesh never changes after construction).
+    cache: std::sync::OnceLock<PartCache>,
+}
+
+/// Two geometries are equal when their mesh, colours and ranges are; the cache is worked out from those.
+impl PartialEq for StructureGeometry {
+    fn eq(&self, other: &Self) -> bool {
+        self.mesh == other.mesh && self.colours == other.colours && self.ranges == other.ranges
+    }
+}
+
+/// What a pose, a ray or a label needs to know about each range of a [`StructureGeometry`], worked out once.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PartCache {
+    /// The vertices each range's triangles use, ascending, no repeats.
+    pub(crate) used: Vec<Vec<u32>>,
+    /// The box round each range's vertices (`lo`, `hi`); infinite for a range with no triangles.
+    pub(crate) boxes: Vec<([f64; 3], [f64; 3])>,
+    /// Each range's tree of boxes for ray casts, built the first time a ray reaches that range.
+    pub(crate) trees: Vec<std::sync::OnceLock<RangeTree>>,
+}
+
+/// A bounding-volume tree over one range's triangles: each node holds a box; a leaf lists up to `LEAF` triangles.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct RangeTree {
+    nodes: Vec<TreeNode>,
+    /// Triangle indices (in the whole mesh), in the order the leaves list them.
+    triangles: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TreeNode {
+    lo: [f64; 3],
+    hi: [f64; 3],
+    /// A leaf: `count` triangles from `start` of `RangeTree::triangles`. Otherwise `count` is 0 and the children are
+    /// nodes `start` and `start + 1`.
+    start: u32,
+    count: u32,
+}
+
+impl RangeTree {
+    const LEAF: usize = 8;
+
+    fn build(mesh: &TriangleMesh3, first: usize, count: usize) -> Self {
+        let v = mesh.vertices();
+        let idx = mesh.indices();
+        let corners = |t: u32| [0, 1, 2].map(|k| v[idx[t as usize * 3 + k] as usize].to_array());
+        let mut items: Vec<(u32, [f64; 3])> = (first..first + count)
+            .map(|t| {
+                let c = corners(t as u32);
+                (t as u32, [0, 1, 2].map(|a| (c[0][a] + c[1][a] + c[2][a]) / 3.0))
+            })
+            .collect();
+        let mut nodes = vec![TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 }];
+        // (node, range of `items`) still to split.
+        let mut todo = vec![(0usize, 0usize, items.len())];
+        while let Some((node, a, b)) = todo.pop() {
+            let mut lo = [f64::INFINITY; 3];
+            let mut hi = [f64::NEG_INFINITY; 3];
+            let mut clo = [f64::INFINITY; 3];
+            let mut chi = [f64::NEG_INFINITY; 3];
+            for (t, c) in &items[a..b] {
+                for p in corners(*t) {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(p[k]);
+                        hi[k] = hi[k].max(p[k]);
+                    }
+                }
+                for k in 0..3 {
+                    clo[k] = clo[k].min(c[k]);
+                    chi[k] = chi[k].max(c[k]);
+                }
+            }
+            nodes[node].lo = lo;
+            nodes[node].hi = hi;
+            if b - a <= Self::LEAF {
+                nodes[node].start = a as u32;
+                nodes[node].count = (b - a) as u32;
+                continue;
+            }
+            let axis = (0..3).max_by(|&i, &j| (chi[i] - clo[i]).total_cmp(&(chi[j] - clo[j]))).unwrap_or(0);
+            let mid = a + (b - a) / 2;
+            items[a..b].select_nth_unstable_by(mid - a, |x, y| x.1[axis].total_cmp(&y.1[axis]).then(x.0.cmp(&y.0)));
+            let left = nodes.len();
+            nodes.push(TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 });
+            nodes.push(TreeNode { lo: [0.0; 3], hi: [0.0; 3], start: 0, count: 0 });
+            nodes[node].start = left as u32;
+            todo.push((left, a, mid));
+            todo.push((left + 1, mid, b));
+        }
+        Self { nodes, triangles: items.into_iter().map(|(t, _)| t).collect() }
+    }
+
+    /// The nearest hit in this range, the same as testing every triangle in order (on equal distances the triangle
+    /// that comes first in the mesh wins, as there).
+    fn first_hit(&self, ray: &crate::ray::Ray3, mesh: &TriangleMesh3) -> Option<crate::ray::RayHit3> {
+        let o = ray.origin().to_array();
+        let d = ray.direction().to_vector().to_array();
+        let v = mesh.vertices();
+        let idx = mesh.indices();
+        let mut best: Option<crate::ray::RayHit3> = None;
+        let mut stack = vec![0usize];
+        while let Some(n) = stack.pop() {
+            let node = self.nodes[n];
+            let Some(entry) = ray_box_entry(o, d, node.lo, node.hi) else { continue };
+            if best.is_some_and(|b| entry > b.distance()) {
+                continue;
+            }
+            if node.count > 0 {
+                for &t in &self.triangles[node.start as usize..(node.start + node.count) as usize] {
+                    let corners = [0, 1, 2].map(|k| v[idx[t as usize * 3 + k] as usize]);
+                    if let Some(hit) = crate::ray::hit_triangle(ray, corners, t as usize) {
+                        let better = best.is_none_or(|b| hit.distance() < b.distance() || (hit.distance() == b.distance() && hit.triangle_index() < b.triangle_index()));
+                        if better {
+                            best = Some(hit);
+                        }
+                    }
+                }
+            } else {
+                stack.push(node.start as usize);
+                stack.push(node.start as usize + 1);
+            }
+        }
+        best
+    }
 }
 
 impl StructureGeometry {
+    /// The nearest hit of `ray` on the mesh, as [`crate::ray::intersect_mesh`] finds it, but only the
+    /// parts whose box the ray crosses (nearest box first) are searched, so a picture of hundreds of
+    /// thousands of triangles can answer a ray in a fraction of a millisecond.
+    #[must_use]
+    pub fn first_hit(&self, ray: &crate::ray::Ray3) -> Option<crate::ray::RayHit3> {
+        let boxes = &self.cache().boxes;
+        let o = ray.origin().to_array();
+        let d = ray.direction().to_vector().to_array();
+        let mut order: Vec<(f64, usize)> = Vec::new();
+        for (k, (lo, hi)) in boxes.iter().enumerate() {
+            if let Some(t0) = ray_box_entry(o, d, *lo, *hi) {
+                order.push((t0, k));
+            }
+        }
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<crate::ray::RayHit3> = None;
+        for (entry, k) in order {
+            if best.is_some_and(|b| entry > b.distance()) {
+                break;
+            }
+            if let Some(hit) = self.range_hit(k, ray) {
+                if best.is_none_or(|b| hit.distance() < b.distance()) {
+                    best = Some(hit);
+                }
+            }
+        }
+        best
+    }
+
+    /// The nearest hit of `ray` on range `k`'s triangles, by its tree (built on first use).
+    pub(crate) fn range_hit(&self, k: usize, ray: &crate::ray::Ray3) -> Option<crate::ray::RayHit3> {
+        let r = &self.ranges[k];
+        let tree = self.cache().trees[k].get_or_init(|| RangeTree::build(&self.mesh, r.first_triangle, r.triangle_count));
+        tree.first_hit(ray, &self.mesh)
+    }
+
+    /// Each range's vertices and box (see [`PartCache`]).
+    pub(crate) fn cache(&self) -> &PartCache {
+        self.cache.get_or_init(|| {
+            let vertices = self.mesh.vertices();
+            let indices = self.mesh.indices();
+            let mut used_all = Vec::with_capacity(self.ranges.len());
+            let mut boxes = Vec::with_capacity(self.ranges.len());
+            for r in &self.ranges {
+                let mut used: Vec<u32> = indices[r.first_triangle * 3..(r.first_triangle + r.triangle_count) * 3].to_vec();
+                used.sort_unstable();
+                used.dedup();
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for &i in &used {
+                    let p = vertices[i as usize].to_array();
+                    for a in 0..3 {
+                        lo[a] = lo[a].min(p[a]);
+                        hi[a] = hi[a].max(p[a]);
+                    }
+                }
+                used_all.push(used);
+                boxes.push((lo, hi));
+            }
+            PartCache { used: used_all, boxes, trees: (0..self.ranges.len()).map(|_| std::sync::OnceLock::new()).collect() }
+        })
+    }
+
+    /// The box round each range's vertices, `(lo, hi)`, one per entry of [`Self::ranges`].
+    #[must_use]
+    pub fn range_boxes(&self) -> &[([f64; 3], [f64; 3])] {
+        &self.cache().boxes
+    }
+
     #[must_use]
     pub const fn mesh(&self) -> &TriangleMesh3 {
         &self.mesh
@@ -442,6 +636,23 @@ impl StructureGeometry {
             .find(|r| triangle >= r.first_triangle && triangle < r.first_triangle + r.triangle_count)
             .map(|r| r.part_index)
     }
+}
+
+/// Where a ray (origin `o`, direction `d`) enters the box `lo`..`hi` (0 if it starts inside), or `None` if it misses.
+/// The box is grown by a micrometre so a face lying in its plane still counts.
+pub(crate) fn ray_box_entry(o: [f64; 3], d: [f64; 3], lo: [f64; 3], hi: [f64; 3]) -> Option<f64> {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    let mut inside = true;
+    for a in 0..3 {
+        if d[a].abs() < 1e-300 {
+            inside &= o[a] >= lo[a] - 1e-6 && o[a] <= hi[a] + 1e-6;
+        } else {
+            let (u, v) = ((lo[a] - 1e-6 - o[a]) / d[a], (hi[a] + 1e-6 - o[a]) / d[a]);
+            t0 = t0.max(u.min(v));
+            t1 = t1.min(u.max(v));
+        }
+    }
+    (inside && t0 <= t1).then_some(t0)
 }
 
 impl Structure {
@@ -699,7 +910,7 @@ impl Structure {
             });
         }
 
-        Ok(StructureGeometry { mesh: TriangleMesh3::new(points, indices)?, colours, ranges })
+        Ok(StructureGeometry { mesh: TriangleMesh3::new(points, indices)?, colours, ranges, cache: std::sync::OnceLock::new() })
     }
 }
 
@@ -779,7 +990,7 @@ impl StructureGeometry {
         colours: Vec<[f64; 3]>,
         ranges: Vec<PartRange>,
     ) -> Self {
-        Self { mesh, colours, ranges }
+        Self { mesh, colours, ranges, cache: std::sync::OnceLock::new() }
     }
 }
 

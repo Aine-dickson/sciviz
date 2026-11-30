@@ -1,0 +1,118 @@
+Render comparison, 2026-11-29: stills (1600x1200, --at; circ-66 has 9 particles, the others none) from the old whole-mesh renderer (3b3c18c, the chest-wall fixtures) against the part path (b1f9449), same fixtures.
+Per image: mean and max absolute difference per channel (0-255), share of pixels differing by more than 8 and 32.
+
+image                 mean|diff|  max|diff|  pixels>8   pixels>32  (RGB 0-255, 1600x1200)
+circ-0.png               0.000         0     0.000 %    0.000 %
+circ-100.png             0.000         2     0.000 %    0.000 %
+circ-20.png              0.000         0     0.000 %    0.000 %
+circ-30.png              0.000         2     0.000 %    0.000 %
+circ-40.png              0.000         2     0.000 %    0.000 %
+circ-52.png              0.000         0     0.000 %    0.000 %
+circ-66.png              0.000         0     0.000 %    0.000 %
+circ-78.png              0.000         0     0.000 %    0.000 %
+circ-orbit.png           0.000         0     0.000 %    0.000 %
+circuit-5.png            0.000         0     0.000 %    0.000 %
+cockroach-peel.png       0.000         0     0.000 %    0.000 %
+dig-10.png               0.000         0     0.000 %    0.000 %
+dig-50.png               0.000         0     0.000 %    0.000 %
+heart.png                0.000         0     0.000 %    0.000 %
+salt-4.png               0.000         0     0.000 %    0.000 %
+stem-section.png         0.000         0     0.000 %    0.000 %
+water-3.png              0.000         0     0.000 %    0.000 %
+
+With particles drawn (the item has particles only at some moments: 8 at 13 s, 9 at 66 s, none at 0, 20, 40, 52 or 100 s):
+image                 mean|diff|  max|diff|  pixels>8   pixels>32  (RGB 0-255, 1600x1200)
+circ-13.png              0.000         1     0.000 %    0.000 %
+circ-66-zoom.png         0.000         0     0.000 %    0.000 %
+
+Frame timings (SVF_BENCH, explorer window 1280x800, AMD Radeon integrated GPU, Vulkan). Before: 3b3c18c + the bench hook (35469d9 core changes not yet in). After: b1f9449.
+
+--- before
+== circulation-play (play:8)
+bench play: 26 frames in 8.00 s = 3.2 frames/s
+  clock ms: mean 185.4, median 183.3, 95th 198.1, max 202.6
+  overlay ms: mean 85.4, median 82.0, 95th 108.7, max 110.4
+  render ms: mean 18.1, median 17.8, 95th 20.6, max 21.0
+  frame interval ms: mean 289.0, median 286.5, 95th 307.7, max 314.0
+== circulation-orbit (orbit:5)
+bench orbit: 32 frames in 5.08 s = 6.3 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 137.5, median 147.0, 95th 160.6, max 161.4
+  render ms: mean 17.8, median 17.7, 95th 18.4, max 19.4
+  frame interval ms: mean 155.4, median 164.4, 95th 177.9, max 178.8
+== digestive-play (play:8)
+bench play: 381 frames in 8.01 s = 47.6 frames/s
+  clock ms: mean 17.4, median 17.4, 95th 18.3, max 19.3
+  overlay ms: mean 1.1, median 1.1, 95th 1.3, max 2.3
+  render ms: mean 2.3, median 2.2, 95th 2.7, max 3.6
+  frame interval ms: mean 20.9, median 20.9, 95th 22.1, max 23.3
+== digestive-orbit (orbit:5)
+bench orbit: 1294 frames in 5.00 s = 258.6 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 1.2, median 1.0, 95th 2.0, max 2.7
+  render ms: mean 2.5, median 2.5, 95th 3.1, max 5.4
+  frame interval ms: mean 3.9, median 3.8, 95th 4.8, max 8.3
+== heart-orbit (orbit:5)
+bench orbit: 4275 frames in 5.00 s = 855.0 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 0.0, median 0.0, 95th 0.0, max 0.1
+  render ms: mean 1.0, median 0.9, 95th 1.7, max 10.2
+  frame interval ms: mean 1.2, median 1.1, 95th 1.9, max 10.6
+== kidney-orbit (orbit:5)
+== circuit-play (play:5)
+bench play: 104 frames in 5.04 s = 20.6 frames/s
+  clock ms: mean 42.1, median 41.7, 95th 44.6, max 47.3
+  overlay ms: mean 1.6, median 1.6, 95th 2.2, max 3.2
+  render ms: mean 3.8, median 3.6, 95th 4.5, max 5.2
+  frame interval ms: mean 47.6, median 47.4, 95th 50.6, max 52.8
+== water-play (play:5)
+bench play: 1254 frames in 5.00 s = 250.6 frames/s
+  clock ms: mean 2.4, median 2.3, 95th 3.5, max 4.8
+  overlay ms: mean 0.2, median 0.2, 95th 0.5, max 1.1
+  render ms: mean 1.1, median 1.0, 95th 1.7, max 3.0
+  frame interval ms: mean 4.0, median 3.8, 95th 5.2, max 6.5
+
+--- after
+== circulation-play (play:8)
+bench play: 422 frames in 8.01 s = 52.7 frames/s
+  clock ms: mean 0.4, median 0.4, 95th 0.9, max 1.7
+  overlay ms: mean 1.6, median 1.5, 95th 2.3, max 3.2
+  render ms: mean 16.6, median 16.5, 95th 18.6, max 22.3
+  frame interval ms: mean 18.8, median 18.7, 95th 21.3, max 24.7
+== circulation-orbit (orbit:5)
+bench orbit: 273 frames in 5.01 s = 54.5 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 2.4, median 2.4, 95th 3.3, max 4.6
+  render ms: mean 15.5, median 15.6, 95th 17.7, max 19.3
+  frame interval ms: mean 18.1, median 18.0, 95th 20.5, max 22.2
+== digestive-play (play:8)
+bench play: 2498 frames in 8.00 s = 312.2 frames/s
+  clock ms: mean 0.3, median 0.2, 95th 0.5, max 1.8
+  overlay ms: mean 0.2, median 0.2, 95th 0.4, max 1.1
+  render ms: mean 2.5, median 2.4, 95th 3.2, max 4.7
+  frame interval ms: mean 3.2, median 3.1, 95th 4.1, max 6.2
+== digestive-orbit (orbit:5)
+bench orbit: 1951 frames in 5.00 s = 390.1 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 0.3, median 0.3, 95th 0.4, max 1.4
+  render ms: mean 2.1, median 2.0, 95th 2.6, max 5.5
+  frame interval ms: mean 2.6, median 2.5, 95th 3.2, max 5.9
+== heart-orbit (orbit:5)
+bench orbit: 4195 frames in 5.00 s = 838.8 frames/s
+  clock ms: mean 0.0, median 0.0, 95th 0.0, max 0.0
+  overlay ms: mean 0.0, median 0.0, 95th 0.0, max 0.2
+  render ms: mean 1.0, median 0.9, 95th 1.8, max 9.1
+  frame interval ms: mean 1.2, median 1.1, 95th 2.0, max 9.2
+== kidney-orbit (orbit:5)
+== circuit-play (play:5)
+bench play: 1168 frames in 5.00 s = 233.5 frames/s
+  clock ms: mean 0.2, median 0.2, 95th 0.5, max 1.3
+  overlay ms: mean 0.2, median 0.2, 95th 0.4, max 8.0
+  render ms: mean 3.6, median 3.5, 95th 4.5, max 6.2
+  frame interval ms: mean 4.3, median 4.2, 95th 5.4, max 10.9
+== water-play (play:5)
+bench play: 2447 frames in 5.00 s = 489.3 frames/s
+  clock ms: mean 0.3, median 0.2, 95th 0.4, max 1.3
+  overlay ms: mean 0.2, median 0.2, 95th 0.5, max 1.2
+  render ms: mean 1.3, median 1.2, 95th 2.0, max 5.1
+  frame interval ms: mean 2.0, median 1.9, 95th 3.0, max 5.6

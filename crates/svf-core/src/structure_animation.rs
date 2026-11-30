@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::geometry::TriangleMesh3;
 use crate::spatial::WorldPoint3;
-use crate::structure::{Part, PartRange, StructureError, StructureGeometry};
+use crate::structure::{Part, StructureError, StructureGeometry};
 use crate::structure_labels::{key_entry, label_parts, KeyEntry, LabelSide, PartLabel};
 use crate::structure_lesson::ViewCamera;
 use crate::structure_particles::{Flow, FlowSpec, ParticleGroup, ShapeDocument, Spread, SpreadSpec};
@@ -565,50 +565,91 @@ fn rotate(v: [f64; 3], axis: [f64; 3], degrees: f64) -> [f64; 3] {
     ]
 }
 
-/// The vertices a part's triangles use (ascending, no repeats) and the centre
-/// of their bounding box, which is what a pose scales and turns about.
-pub(crate) fn range_vertices_and_centre(points: &[[f64; 3]], indices: &[u32], range: &PartRange) -> (Vec<usize>, [f64; 3]) {
-    let mut used: Vec<usize> = indices[range.first_triangle * 3..(range.first_triangle + range.triangle_count) * 3]
-        .iter()
-        .map(|&i| i as usize)
-        .collect();
-    used.sort_unstable();
-    used.dedup();
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for &i in &used {
-        for axis in 0..3 {
-            lo[axis] = lo[axis].min(points[i][axis]);
-            hi[axis] = hi[axis].max(points[i][axis]);
-        }
-    }
-    (used, [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0])
+/// A 3x4 affine map as three rows: a point `p` goes to `[row[0..3] · p + row[3]]` for each row.
+pub type PartMatrix = [[f64; 4]; 3];
+
+/// The map that leaves every point where it is.
+pub const IDENTITY_MATRIX: PartMatrix = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+
+/// `m` applied to the point `p`.
+#[must_use]
+pub fn apply_matrix(m: &PartMatrix, p: [f64; 3]) -> [f64; 3] {
+    m.map(|row| row[0] * p[0] + row[1] * p[1] + row[2] * p[2] + row[3])
 }
 
-/// The centre `range`'s part is scaled and turned about under `pose`: its own
-/// bounding-box centre, or, for a part in a body (a `Grow` or `Turn` on a
-/// group), the centre of the bounding box of every part in that body.
-/// `points` are the authored (unposed) vertices and `ranges` all the geometry's ranges.
-pub(crate) fn pose_centre(points: &[[f64; 3]], indices: &[u32], ranges: &[PartRange], pose: &Pose, range: &PartRange) -> [f64; 3] {
-    let own = range_vertices_and_centre(points, indices, range).1;
-    let Some(group) = pose.parts.get(range.part_index).and_then(|p| p.body) else { return own };
-    let Some((_, members)) = pose.bodies.iter().find(|(g, _)| *g == group) else { return own };
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for r in ranges.iter().filter(|r| members.contains(&r.part_index)) {
-        let (used, _) = range_vertices_and_centre(points, indices, r);
-        for &i in &used {
-            for axis in 0..3 {
-                lo[axis] = lo[axis].min(points[i][axis]);
-                hi[axis] = hi[axis].max(points[i][axis]);
-            }
+/// The rotation by `degrees` about the unit `axis` as a matrix, the same map as [`rotate`].
+fn rotation_matrix(axis: [f64; 3], degrees: f64) -> [[f64; 3]; 3] {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let k = [[0.0, -axis[2], axis[1]], [axis[2], 0.0, -axis[0]], [-axis[1], axis[0], 0.0]];
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = if i == j { c } else { 0.0 } + s * k[i][j] + (1.0 - c) * axis[i] * axis[j];
         }
     }
-    if lo[0].is_finite() {
-        [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0]
-    } else {
-        own
+    r
+}
+
+fn mat_vec(m: &[[f64; 3]; 3], v: [f64; 3]) -> [f64; 3] {
+    m.map(|row| row[0] * v[0] + row[1] * v[1] + row[2] * v[2])
+}
+
+fn mat_mul(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
     }
+    r
+}
+
+/// The affine map [`pose_point`] applies to every point of a part: scale about `centre`, the turns in order (each
+/// about the centre or its hinge), then the offset.
+#[must_use]
+pub fn pose_matrix(centre: [f64; 3], part: &PartPose) -> PartMatrix {
+    // Relative to the centre, a point is first `a * p + b`.
+    let mut a = [[part.scale, 0.0, 0.0], [0.0, part.scale, 0.0], [0.0, 0.0, part.scale]];
+    let mut b = centre.map(|c| -part.scale * c);
+    for (k, &(axis, degrees)) in part.turns.iter().enumerate() {
+        let r = rotation_matrix(axis, degrees);
+        a = mat_mul(&r, &a);
+        b = match part.turn_pivots.get(k).copied().flatten() {
+            None => mat_vec(&r, b),
+            Some(pivot) => {
+                let about = [pivot[0] - centre[0], pivot[1] - centre[1], pivot[2] - centre[2]];
+                let turned = mat_vec(&r, [b[0] - about[0], b[1] - about[1], b[2] - about[2]]);
+                [turned[0] + about[0], turned[1] + about[1], turned[2] + about[2]]
+            }
+        };
+    }
+    let mut m = IDENTITY_MATRIX;
+    for i in 0..3 {
+        m[i] = [a[i][0], a[i][1], a[i][2], b[i] + centre[i] + part.offset[i]];
+    }
+    m
+}
+
+/// The inverse of an invertible affine map, or `None` when its linear part is singular.
+#[must_use]
+pub fn invert_matrix(m: &PartMatrix) -> Option<PartMatrix> {
+    let a = [[m[0][0], m[0][1], m[0][2]], [m[1][0], m[1][1], m[1][2]], [m[2][0], m[2][1], m[2][2]]];
+    let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1]) - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
+        + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if !det.is_finite() || det.abs() < 1e-300 {
+        return None;
+    }
+    let inv = [
+        [(a[1][1] * a[2][2] - a[1][2] * a[2][1]) / det, (a[0][2] * a[2][1] - a[0][1] * a[2][2]) / det, (a[0][1] * a[1][2] - a[0][2] * a[1][1]) / det],
+        [(a[1][2] * a[2][0] - a[1][0] * a[2][2]) / det, (a[0][0] * a[2][2] - a[0][2] * a[2][0]) / det, (a[0][2] * a[1][0] - a[0][0] * a[1][2]) / det],
+        [(a[1][0] * a[2][1] - a[1][1] * a[2][0]) / det, (a[0][1] * a[2][0] - a[0][0] * a[2][1]) / det, (a[0][0] * a[1][1] - a[0][1] * a[1][0]) / det],
+    ];
+    let t = mat_vec(&inv, [m[0][3], m[1][3], m[2][3]]);
+    let mut out = IDENTITY_MATRIX;
+    for i in 0..3 {
+        out[i] = [inv[i][0], inv[i][1], inv[i][2], -t[i]];
+    }
+    Some(out)
 }
 
 /// One point of a part under its pose: scaled about `centre`, turned in order about it, then moved.
@@ -635,7 +676,101 @@ pub(crate) fn pose_point(point: [f64; 3], centre: [f64; 3], part: &PartPose) -> 
 /// How far a highlighted part's colour moves towards white.
 const HIGHLIGHT_LIGHTEN: f64 = 0.45;
 
+impl PartPose {
+    /// The colour the pose shows for a vertex whose authored colour is `authored`: the pose's own colour if it sets
+    /// one, lightened towards white when highlighted; `None` when the pose leaves the colour as authored.
+    #[must_use]
+    pub fn shown_colour(&self, authored: [f64; 3]) -> Option<[f64; 3]> {
+        if self.colour.is_none() && !self.highlighted {
+            return None;
+        }
+        let colour = self.colour.unwrap_or(authored);
+        Some(if self.highlighted { colour.map(|c| lerp(c, 1.0, HIGHLIGHT_LIGHTEN)) } else { colour })
+    }
+}
+
 impl StructureGeometry {
+    /// The centre each range's part is scaled and turned about under `pose`, one per entry of [`Self::ranges`]: its own
+    /// bounding-box centre or, for a part in a body (a `Grow` or `Turn` on a group), the centre of the bounding box of
+    /// every part of that body that this geometry holds.
+    #[must_use]
+    pub fn pose_centres(&self, pose: &Pose) -> Vec<[f64; 3]> {
+        let boxes = &self.cache().boxes;
+        let middle = |lo: [f64; 3], hi: [f64; 3]| [(lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0, (lo[2] + hi[2]) / 2.0];
+        self.ranges()
+            .iter()
+            .enumerate()
+            .map(|(k, range)| {
+                let own = middle(boxes[k].0, boxes[k].1);
+                let Some(group) = pose.parts.get(range.part_index).and_then(|p| p.body) else { return own };
+                let Some((_, members)) = pose.bodies.iter().find(|(g, _)| *g == group) else { return own };
+                let mut lo = [f64::INFINITY; 3];
+                let mut hi = [f64::NEG_INFINITY; 3];
+                for (j, r) in self.ranges().iter().enumerate() {
+                    if members.contains(&r.part_index) {
+                        for axis in 0..3 {
+                            lo[axis] = lo[axis].min(boxes[j].0[axis]);
+                            hi[axis] = hi[axis].max(boxes[j].1[axis]);
+                        }
+                    }
+                }
+                if lo[0].is_finite() { middle(lo, hi) } else { own }
+            })
+            .collect()
+    }
+
+    /// The affine map that takes each range's authored vertices to where `pose` puts them, one per entry of
+    /// [`Self::ranges`] (the identity for a part the pose has no entry for). Applying it to a vertex gives what
+    /// [`Self::apply_pose`] gives, so a renderer can keep the authored mesh and move parts by these maps.
+    #[must_use]
+    pub fn part_matrices(&self, pose: &Pose) -> Vec<PartMatrix> {
+        self.pose_centres(pose)
+            .into_iter()
+            .zip(self.ranges())
+            .map(|(centre, range)| pose.parts.get(range.part_index).map_or(IDENTITY_MATRIX, |part| pose_matrix(centre, part)))
+            .collect()
+    }
+
+    /// The nearest hit of `ray` on this (authored) geometry with each range moved by its map in `matrices` (one per
+    /// range, as [`Self::part_matrices`] gives), without moving any vertex: the ray is taken into each part's own frame
+    /// instead. The distance and position are in the world, as [`Self::first_hit`] on the posed geometry gives them.
+    #[must_use]
+    pub fn first_hit_posed(&self, ray: &crate::ray::Ray3, matrices: &[PartMatrix]) -> Option<crate::ray::RayHit3> {
+        let boxes = &self.cache().boxes;
+        let o = ray.origin().to_array();
+        let d = ray.direction().to_vector().to_array();
+        // Per range: where the ray enters its box, in world distance, and the ray in the range's own frame.
+        let mut order: Vec<(f64, usize, [f64; 3], [f64; 3], f64)> = Vec::new();
+        for (k, (lo, hi)) in boxes.iter().enumerate() {
+            let Some(inverse) = matrices.get(k).and_then(invert_matrix) else { continue };
+            let local_o = apply_matrix(&inverse, o);
+            let local_d = inverse.map(|row| row[0] * d[0] + row[1] * d[1] + row[2] * d[2]);
+            let stretch = (local_d[0] * local_d[0] + local_d[1] * local_d[1] + local_d[2] * local_d[2]).sqrt();
+            if !(stretch.is_finite() && stretch > 0.0) {
+                continue;
+            }
+            let unit = local_d.map(|v| v / stretch);
+            if let Some(t0) = crate::structure::ray_box_entry(local_o, unit, *lo, *hi) {
+                order.push((t0 / stretch, k, local_o, unit, stretch));
+            }
+        }
+        order.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut best: Option<crate::ray::RayHit3> = None;
+        for (entry, k, local_o, unit, stretch) in order {
+            if best.is_some_and(|b| entry > b.distance()) {
+                break;
+            }
+            let Ok(local) = crate::ray::Ray3::new(WorldPoint3::new(local_o[0], local_o[1], local_o[2]), crate::spatial::WorldVector3::new(unit[0], unit[1], unit[2])) else { continue };
+            if let Some(hit) = self.range_hit(k, &local) {
+                let distance = hit.distance() / stretch;
+                if best.is_none_or(|b| distance < b.distance()) {
+                    best = Some(hit.moved(distance, ray.point_at(distance)));
+                }
+            }
+        }
+        best
+    }
+
     /// The geometry as it looks under `pose`. A highlighted part is
     /// lightened towards white. Each part is scaled about the
     /// centre of its bounding box, turned in order about that same centre,
@@ -650,19 +785,16 @@ impl StructureGeometry {
         let mut colours = self.colours().to_vec();
         let indices = self.mesh().indices();
         // Centres come from the authored points, before any part has moved.
-        let centres: Vec<[f64; 3]> =
-            self.ranges().iter().map(|r| pose_centre(&points, indices, self.ranges(), pose, r)).collect();
+        let centres = self.pose_centres(pose);
+        let cache = self.cache();
 
-        for (range, centre) in self.ranges().iter().zip(centres) {
+        for (k, (range, centre)) in self.ranges().iter().zip(centres).enumerate() {
             let Some(part) = pose.parts.get(range.part_index) else { continue };
-            let (used, _) = range_vertices_and_centre(&points, indices, range);
-            for &i in &used {
+            for &i in &cache.used[k] {
+                let i = i as usize;
                 points[i] = pose_point(points[i], centre, part);
-                if let Some(colour) = part.colour {
+                if let Some(colour) = part.shown_colour(colours[i]) {
                     colours[i] = colour;
-                }
-                if part.highlighted {
-                    colours[i] = colours[i].map(|c| lerp(c, 1.0, HIGHLIGHT_LIGHTEN));
                 }
             }
         }
@@ -1891,5 +2023,65 @@ mod tests {
             structure(&one("Wait(for_s: 1.0, sooner: 2.0)")).unwrap_err(),
             StructureError::Parse(_)
         ));
+    }
+
+    /// The part maps and the ray cast in each part's own frame agree with posing every vertex, for a group grown and
+    /// turned about a hinge as one body, a part turned on its own and a move, at several moments.
+    #[test]
+    fn part_matrices_and_the_posed_ray_cast_agree_with_posing_every_vertex() {
+        let ball = |id: &str, x: f64, parent: &str| {
+            format!(
+                "Part(id: \"{id}\", name: \"{id}\", parent: Some(\"{parent}\"), description: \"d\", colour: (0.5, 0.5, 0.5),                  geometry: Some(Ellipsoid(centre: ({x}, 0.0, 0.0), radii: (1.0, 2.0, 1.5))))"
+            )
+        };
+        let actions = "Grow(part: \"g\", to: 1.5, for_s: 2.0), Turn(part: \"g\", axis: (0.0, 0.0, 1.0), deg: 40.0, about: Some((1.0, 1.0, 0.0)), for_s: 2.0),                        Turn(part: \"c\", axis: (1.0, 1.0, 0.0), deg: -25.0, for_s: 2.0), Move(part: \"c\", by: (0.0, 3.0, 1.0), for_s: 2.0),                        Turn(part: \"c\", axis: (0.0, 1.0, 0.0), deg: 30.0, about: Some((5.0, 0.0, 0.0)), for_s: 1.0, at_s: 1.0)";
+        let text = format!(
+            "Structure(version: 1, name: \"t\", units: \"mm\", reference: \"r\", circle_segments: 16, parts: [             Part(id: \"root\", name: \"root\", parent: None, description: \"d\", colour: (0.5, 0.5, 0.5), geometry: None),              Part(id: \"g\", name: \"g\", parent: Some(\"root\"), description: \"d\", colour: (0.5, 0.5, 0.5), geometry: None),              {}, {}, {}]{})",
+            ball("a", 10.0, "g"),
+            ball("b", 2.0, "g"),
+            ball("c", -4.0, "root"),
+            one(actions)
+        );
+        let s = Structure::from_ron_str(&text).unwrap();
+        let base = s.build_geometry().unwrap();
+        for t in [0.0, 0.7, 1.3, 2.0] {
+            let pose = s.timelines()[0].pose_at(t);
+            let posed = base.apply_pose(&pose);
+            let maps = base.part_matrices(&pose);
+            assert_eq!(maps.len(), base.ranges().len());
+            let idx = base.mesh().indices();
+            for (k, r) in base.ranges().iter().enumerate() {
+                for &i in &idx[r.first_triangle * 3..(r.first_triangle + r.triangle_count) * 3] {
+                    let want = posed.mesh().vertices()[i as usize].to_array();
+                    let got = super::apply_matrix(&maps[k], base.mesh().vertices()[i as usize].to_array());
+                    for a in 0..3 {
+                        assert!((want[a] - got[a]).abs() < 1e-9, "t {t}, range {k}: {want:?} vs {got:?}");
+                    }
+                }
+            }
+            // A fan of rays from a point outside: the same triangle and distance either way.
+            let mut hits = 0;
+            for i in 0..41 {
+                for j in 0..21 {
+                    let origin = crate::spatial::WorldPoint3::new(3.0, 1.0, 30.0);
+                    let dir = crate::spatial::WorldVector3::new(-0.6 + 0.03 * f64::from(i), -0.3 + 0.03 * f64::from(j), -1.0);
+                    let ray = crate::ray::Ray3::new(origin, dir).unwrap();
+                    let slow = posed.first_hit(&ray);
+                    let fast = base.first_hit_posed(&ray, &maps);
+                    assert_eq!(slow.map(|h| h.triangle_index()), fast.map(|h| h.triangle_index()), "t {t}, ray {i} {j}");
+                    if let (Some(a), Some(b)) = (slow, fast) {
+                        assert!((a.distance() - b.distance()).abs() < 1e-6, "t {t}: {} vs {}", a.distance(), b.distance());
+                        hits += 1;
+                    }
+                }
+            }
+            assert!(hits > 20, "the fan should hit the parts, hit {hits} times");
+        }
+        // The inverse map undoes the map.
+        let m = base.part_matrices(&s.timelines()[0].pose_at(1.3))[0];
+        let back = super::invert_matrix(&m).unwrap();
+        let p: [f64; 3] = [1.0, -2.0, 3.0];
+        let q = super::apply_matrix(&back, super::apply_matrix(&m, p));
+        assert!((0..3).all(|a| (p[a] - q[a]).abs() < 1e-12));
     }
 }

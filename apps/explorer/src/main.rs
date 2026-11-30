@@ -73,6 +73,47 @@ enum TimelineCommand {
 /// Seconds a Left or Right key press moves the timeline.
 const SCRUB_STEP_S: f64 = 0.5;
 
+/// A timed run for measuring (`SVF_BENCH=play:<seconds>` plays the loaded timeline, `SVF_BENCH=orbit:<seconds>` turns
+/// the camera a little every frame); it prints a summary of the frames and exits.
+#[derive(Clone, Debug)]
+struct Bench {
+    orbit: bool,
+    seconds: f64,
+    started: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    /// Per frame: clock, overlay, render and the whole frame interval, in milliseconds.
+    frames: Vec<[f64; 4]>,
+}
+
+impl Bench {
+    fn from_env() -> Option<Self> {
+        let value = std::env::var("SVF_BENCH").ok()?;
+        let (kind, seconds) = value.split_once(':')?;
+        Some(Self { orbit: kind == "orbit", seconds: seconds.parse().ok()?, started: None, last: None, frames: Vec::new() })
+    }
+
+    fn summary(&self) -> String {
+        let column = |k: usize| {
+            let mut v: Vec<f64> = self.frames.iter().map(|f| f[k]).collect();
+            v.sort_by(f64::total_cmp);
+            let mean = v.iter().sum::<f64>() / v.len().max(1) as f64;
+            let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
+            format!("mean {mean:.1}, median {:.1}, 95th {:.1}, max {:.1}", at(0.5), at(0.95), at(1.0))
+        };
+        let wall = self.started.zip(self.last).map_or(0.0, |(a, b)| (b - a).as_secs_f64());
+        format!(
+            "bench {}: {} frames in {wall:.2} s = {:.1} frames/s\n  clock ms: {}\n  overlay ms: {}\n  render ms: {}\n  frame interval ms: {}",
+            if self.orbit { "orbit" } else { "play" },
+            self.frames.len(),
+            self.frames.len() as f64 / wall.max(1e-9),
+            column(0),
+            column(1),
+            column(2),
+            column(3)
+        )
+    }
+}
+
 /// Cost of the frames played since Space: building the pose and uploading it.
 #[derive(Clone, Copy, Debug, Default)]
 struct FrameStats {
@@ -188,6 +229,7 @@ struct Explorer {
     frame_stats: FrameStats,
     /// Font and glyph atlas for the overlay (labels, key, caption).
     text_kit: svf_render::overlay::TextKit,
+    bench: Option<Bench>,
 }
 
 impl Default for Explorer {
@@ -227,6 +269,7 @@ impl Explorer {
             last_tick: None,
             frame_stats: FrameStats::default(),
             text_kit: svf_render::overlay::TextKit::new(),
+            bench: None,
         }
     }
 
@@ -401,13 +444,29 @@ impl Explorer {
         }
     }
 
-    /// Send the scene's current mesh (and optionally its camera) to the
+    /// Send the scene's current picture to the renderer: by the part path (the authored mesh stays on the GPU and
+    /// only each part's map, colour and opacity are sent), or, with a section, as one posed and cut mesh.
+    fn upload_structure(scene: &structure_view::StructureScene, renderer: &mut SceneRenderer) -> Result<(), svf_render::RenderError> {
+        match scene.part_frame() {
+            Some(frame) => {
+                if !renderer.part_path() {
+                    let full = scene.full_geometry();
+                    let ranges: Vec<(usize, usize)> = full.ranges().iter().map(|r| (r.first_triangle, r.triangle_count)).collect();
+                    renderer.set_part_mesh(full.mesh(), full.colours(), &ranges)?;
+                }
+                renderer.set_part_frame(&frame.draws, frame.particles.as_ref().map(|(mesh, colours)| (mesh, colours.as_slice())))
+            }
+            None => renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()),
+        }
+    }
+
+    /// Send the scene's current picture (and optionally its camera) to the
     /// renderer and refresh the title. Returns false if the renderer refused.
     fn push_structure(&mut self, with_camera: bool) -> bool {
         let (Some(scene), Some(renderer)) = (self.structure_scene.as_ref(), self.renderer.as_mut()) else {
             return false;
         };
-        if let Err(error) = renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()) {
+        if let Err(error) = Self::upload_structure(scene, renderer) {
             eprintln!("Cannot update the displayed structure: {error}");
             return false;
         }
@@ -556,7 +615,7 @@ impl Explorer {
         let Some(renderer) = self.renderer.as_mut() else {
             return;
         };
-        if let Err(error) = renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()) {
+        if let Err(error) = Self::upload_structure(scene, renderer) {
             eprintln!("Cannot update the displayed structure: {error}");
             return;
         }
@@ -841,6 +900,8 @@ impl ApplicationHandler for Explorer {
                         window.clone(), scene.mesh(), scene.rgba(),
                     ))?;
                     renderer.set_camera(scene.camera)?;
+                    // From here on the structure is drawn by the part path (unless a section cuts it).
+                    Self::upload_structure(scene, &mut renderer)?;
                     Ok(renderer)
                 }
                 ExplorerMode::Imported => {
@@ -1044,14 +1105,47 @@ impl ApplicationHandler for Explorer {
             }
 
             WindowEvent::RedrawRequested => {
+                if let Some(bench) = self.bench.as_mut() {
+                    if bench.started.is_none() {
+                        bench.started = Some(std::time::Instant::now());
+                        if !bench.orbit {
+                            self.timeline_command(TimelineCommand::TogglePlay);
+                        }
+                    } else if bench.orbit {
+                        if let Err(error) = self.navigate_camera(Some(MouseButton::Left), 4.0, 0.0) {
+                            eprintln!("Camera navigation failed: {error}");
+                        }
+                    }
+                }
+                let t0 = std::time::Instant::now();
                 self.advance_clock();
+                let t1 = std::time::Instant::now();
                 if let Some(size) = self.renderer.as_ref().map(SceneRenderer::surface_size) {
                     self.refresh_overlay(size);
                 }
+                let t2 = std::time::Instant::now();
                 if let Some(renderer) = self.renderer.as_mut() {
                     if let Err(error) = renderer.render() {
                         eprintln!("Render failed: {error}");
                         event_loop.exit();
+                    }
+                }
+                let t3 = std::time::Instant::now();
+                if std::env::var_os("SVF_PROFILE").is_some() {
+                    eprintln!("frame: clock {:.1} ms, overlay {:.1} ms, render {:.1} ms", (t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3);
+                }
+                if let Some(bench) = self.bench.as_mut() {
+                    let interval = bench.last.map_or(0.0, |last| (t3 - last).as_secs_f64() * 1e3);
+                    if bench.last.is_some() {
+                        bench.frames.push([(t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3, interval]);
+                    }
+                    bench.last = Some(t3);
+                    let done = bench.started.is_some_and(|s| (t3 - s).as_secs_f64() >= bench.seconds);
+                    if done {
+                        eprintln!("{}", bench.summary());
+                        event_loop.exit();
+                    } else if let Some(window) = self.window.as_ref() {
+                        window.request_redraw();
                     }
                 }
             }
@@ -1163,6 +1257,7 @@ fn main() {
     app.imported_scene = imported_scene;
     app.structure_scene = structure_scene;
     app.screenshot_path = screenshot_path;
+    app.bench = Bench::from_env();
     if let Err(error) = event_loop.run_app(&mut app) {
         eprintln!("SVF Explorer terminated with an event-loop error: {error}");
     }
