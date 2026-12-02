@@ -5,6 +5,7 @@ members = [
     "crates/svf-render",
     "crates/svf-player",
     "apps/explorer",
+    "apps/web-demo",
 ]
 default-members = [
     "crates/svf-core",

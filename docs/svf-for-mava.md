@@ -71,11 +71,10 @@ Explorer locks the exe). Tests: `cargo test --release --workspace` (756 pass at 
 
 ## 5. Honest limits you will meet
 
-- SVF is **played by one native desktop app today** (the Explorer). There is no embedding API, no packaged "item bundle" and no
-  web or mobile host yet. Portability is promising but unproven (checked 2026-12-02, compile only, nothing run): `svf-core`
-  and `svf-render` both compile for `wasm32-unknown-unknown`; `svf-core` compiles for Android; `svf-render` does not yet on
-  Android because winit needs a `game-activity` or `native-activity` feature. The player logic (scene state, clock, input)
-  lives inside `apps/explorer` (about 3,500 lines), tied to a winit window, so it cannot be reused by another host as it stands.
+- SVF runs on the desktop and, as a proof, in a **browser** (WebGPU, 59 frames a second); its renderer can draw with no window
+  into a texture on a **host's own wgpu device** (SVF is on wgpu 29, Rux's version). Android is **compile-checked only**.
+  Still missing: pointer input in the host-neutral player, a one-file item bundle, WebGL2, and the Rux element itself.
+  Read `docs/embedding.md` for the contract and the measured results.
 - Items are authored by editing text files and compiling; there is no editor.
 - One kit per item (circuit, chemistry, biology, circulation or matter cannot be mixed in one item).
 - Particles cannot fade or be labelled individually.
@@ -86,7 +85,7 @@ Explorer locks the exe). Tests: `cargo test --release --workspace` (756 pass at 
 
 ## 6. What is open, and needs a decision before code
 
-**How does Mava show SVF output?** Candidates: launch the Explorer on an item file; embed a render surface; export video or
+**How does Mava show SVF output?** Mava is built in Ruxlang (the user's own UI language, in `Mobile/UI research`), which renders with wgpu 29 on desktop, Android and web, so the leading answer is a Rux element that hosts an SVF player and composes its texture (`docs/embedding.md`). Other candidates were: launch the Explorer on an item file; embed a render surface; export video or
 image sequences; or a web build. This decides what SVF must expose (a library API, headless rendering, file formats). It was
 deliberately deferred until both sides are settled; the user is now starting from Mava's fundamentals, so settle it together
 with Mava's own needs. Do it as a design note first, not by adding code on either side.

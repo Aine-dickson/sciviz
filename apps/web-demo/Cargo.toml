@@ -1,0 +1,22 @@
+[package]
+name = "svf-web-demo"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "SVF in a browser canvas: the host-neutral player on wasm (a proof, not a product)"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+svf-core = { path = "../../crates/svf-core" }
+svf-render = { path = "../../crates/svf-render" }
+svf-player = { path = "../../crates/svf-player" }
+winit.workspace = true
+wgpu = { workspace = true, features = ["webgl", "webgpu"] }
+wasm-bindgen = "=0.2.126"
+wasm-bindgen-futures = "0.4"
+js-sys = "0.3"
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlCanvasElement", "Location", "Performance", "console"] }

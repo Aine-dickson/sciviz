@@ -240,7 +240,7 @@ impl OffscreenHost {
             .await
             .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
         let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
+            .request_device(&device_descriptor(&adapter))
             .await
             .map_err(|error| RenderError::DeviceRequest(error.to_string()))?;
         tracing_adapter_info(&adapter);
@@ -261,6 +261,18 @@ impl From<OffscreenHost> for Host {
     }
 }
 
+/// What to ask the adapter for: its defaults, except on the WebGL2 path, which has no compute stage and lower limits.
+fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'static> {
+    if adapter.get_info().backend == wgpu::Backend::Gl {
+        wgpu::DeviceDescriptor {
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(adapter.limits()),
+            ..wgpu::DeviceDescriptor::default()
+        }
+    } else {
+        wgpu::DeviceDescriptor::default()
+    }
+}
+
 /// The backends tried: the browser's on the web, the platform's own elsewhere.
 fn default_backends() -> wgpu::Backends {
     if cfg!(target_arch = "wasm32") {
@@ -272,9 +284,22 @@ fn default_backends() -> wgpu::Backends {
 
 enum Target {
     #[cfg(feature = "winit")]
-    Window { instance: wgpu::Instance, window: Arc<Window>, surface: Surface<'static> },
+    Window { instance: wgpu::Instance, window: Arc<Window>, surface: Surface<'static>, srgb_view: bool },
     /// The texture drawn into, which the host reads (`SceneRenderer::offscreen_texture`).
     Offscreen { texture: wgpu::Texture },
+}
+
+/// Configure the surface; with `srgb_view` the surface keeps the plain format and allows the sRGB one as a view.
+#[cfg(feature = "winit")]
+fn configure_surface(surface: &Surface<'_>, device: &wgpu::Device, config: &SurfaceConfiguration, srgb_view: bool) {
+    if srgb_view {
+        let mut raw = config.clone();
+        raw.format = config.format.remove_srgb_suffix();
+        raw.view_formats = vec![config.format];
+        surface.configure(device, &raw);
+    } else {
+        surface.configure(device, config);
+    }
 }
 
 fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
@@ -321,15 +346,36 @@ async fn create_gpu(host: Host) -> Result<Gpu, RenderError> {
                 .await
                 .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
             let (device, queue) = adapter
-                .request_device(&wgpu::DeviceDescriptor::default())
+                .request_device(&device_descriptor(&adapter))
                 .await
                 .map_err(|error| RenderError::DeviceRequest(error.to_string()))?;
             let size = window.inner_size();
-            let config = surface
+            let mut config = surface
                 .get_default_config(&adapter, size.width.max(1), size.height.max(1))
                 .ok_or(RenderError::UnsupportedSurface)?;
-            surface.configure(&device, &config);
-            Ok(Gpu { adapter: Some(adapter), device, queue, config, target: Target::Window { instance, window, surface } })
+            // The shaders and the clear colour assume an sRGB target, as every desktop surface offers. A browser canvas
+            // offers only the plain format, so draw through an sRGB view of it: the picture is then the same everywhere.
+            let mut srgb_view = false;
+            if !config.format.is_srgb() {
+                let caps = surface.get_capabilities(&adapter);
+                if let Some(srgb) = caps.formats.iter().copied().find(|f| f.is_srgb()) {
+                    config.format = srgb;
+                } else if adapter.get_info().backend != wgpu::Backend::Gl {
+                    let srgb = config.format.add_srgb_suffix();
+                    if srgb != config.format {
+                        config.format = srgb;
+                        srgb_view = true;
+                    }
+                }
+            }
+            configure_surface(&surface, &device, &config, srgb_view);
+            Ok(Gpu {
+                adapter: Some(adapter),
+                device,
+                queue,
+                config,
+                target: Target::Window { instance, window, surface, srgb_view },
+            })
         }
         Host::Offscreen(h) => {
             let (width, height) = (h.width.max(1), h.height.max(1));
@@ -1169,7 +1215,7 @@ impl SceneRenderer {
         self.config.height = height;
         match &mut self.target {
             #[cfg(feature = "winit")]
-            Target::Window { surface, .. } => surface.configure(&self.device, &self.config),
+            Target::Window { surface, srgb_view, .. } => configure_surface(surface, &self.device, &self.config, *srgb_view),
             Target::Offscreen { texture } => {
                 *texture = offscreen_texture(&self.device, width, height, self.config.format);
             }
@@ -1189,7 +1235,7 @@ impl SceneRenderer {
         self.sort_part_translucent();
         match &self.target {
             #[cfg(feature = "winit")]
-            Target::Window { surface, window, .. } => {
+            Target::Window { surface, window, srgb_view, .. } => {
                 let frame = match surface.get_current_texture() {
                     CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => frame,
                     CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => return Ok(()),
@@ -1199,7 +1245,10 @@ impl SceneRenderer {
                     }
                     CurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
                 };
-                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: srgb_view.then_some(self.config.format),
+                    ..wgpu::TextureViewDescriptor::default()
+                });
                 self.draw_to(&view);
                 window.pre_present_notify();
                 frame.present();
@@ -1461,10 +1510,10 @@ impl SceneRenderer {
 
     #[cfg(feature = "winit")]
     fn reconfigure_surface(&mut self) {
-        if let Target::Window { instance, window, surface } = &mut self.target {
+        if let Target::Window { instance, window, surface, srgb_view } = &mut self.target {
             if let Ok(fresh) = instance.create_surface(window.clone()) {
                 *surface = fresh;
-                surface.configure(&self.device, &self.config);
+                configure_surface(surface, &self.device, &self.config, *srgb_view);
             }
         }
     }
