@@ -42,7 +42,7 @@ pub const RIB_TURN_DEG: f64 = 6.0;
 pub const DIAPHRAGM_MM: f64 = 25.0;
 /// Opacity of the parts blood and air show through.
 pub const SEE_THROUGH: f64 = 0.35;
-const LUNG_OPACITY: f64 = 0.25;
+const LUNG_OPACITY: f64 = 0.5;
 const RIB_CAGE_OPACITY: f64 = 0.25;
 const DIAPHRAGM_OPACITY: f64 = 0.6;
 const BLOOD_SPACING_MM: f64 = 40.0;
