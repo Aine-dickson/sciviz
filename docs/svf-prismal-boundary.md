@@ -106,4 +106,5 @@ error.
 ## Not decided here
 
 How the tools pass data, how Mava embeds either, and shared authoring words.
-Deferred on purpose.
+Deferred on purpose. A first design note, with one worked case (heart rate against exercise), is
+`docs/svf-prismal-integration.md` (2026-12-02, awaiting the user's decision).

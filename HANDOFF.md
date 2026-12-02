@@ -101,7 +101,9 @@ with about 75% confidence that SVF produces valuable output across several subje
 - C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the
   cost, guide section 7) can run at any time; the guide now covers the matter kit too.
 - Candidates, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to
-  prove generality, or the SVF/Prismal integration (deferred).
+  prove generality, or the SVF/Prismal integration. **Integration design note written (2026-12-02, not merged, awaiting the user's decision):**
+  `docs/svf-prismal-integration.md`. Mava is the integration point; the first case is heart rate against exercise, with SVF
+  told a cardiac phase as scene time. Needs a cyclic heartbeat in `kits::circulation` and Prismal's MS-001 (typed values).
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified
