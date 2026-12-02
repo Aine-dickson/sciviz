@@ -1,6 +1,6 @@
 # SVF and Prismal together: a design note, with one worked case
 
-Written 2026-12-02. Status: **design note for the user's decision. No code on either side.** It follows
+Written 2026-12-02. Status: **design note for the user's decision. SVF side of the first case built (C10, section 7); Prismal and Mava sides not started.** It follows
 `docs/svf-prismal-boundary.md` (which tool carries what) and answers the question that note left open: how the two tools
 work in one lesson. Facts about Prismal were read from its repo (`C:\Users\USER\Prismal`, `docs/spec/05-host-interface.md`,
 `docs/field-reports/mava-studio-2.md`) on this date. Prismal is not edited from here.
@@ -38,12 +38,11 @@ SVF draws a frame as a pure function of the item and a time (`docs/embedding.md`
 "rate". Instead:
 
 1. The Prismal model carries a **state `beats`**, with `der(beats) = heart_rate`, in beats. It counts beats since the start.
-2. The SVF item is authored as **one cardiac cycle that repeats**, with a stated period `T_ref` (for example 2 s, a slowed
-   beat, as the existing item already slows its speeds and says so).
+2. The SVF item is authored as **one cardiac cycle that repeats**, with a stated period `T_ref` (3 s as built).
 3. Mava reads `beats` from the Prismal instance at the lesson instant and gives SVF the scene time `t_scene = beats * T_ref`.
 
-Then 60 beats a minute plays the cycle at its authored speed, and 150 beats a minute plays it 2.5 times faster, with no new
-SVF API. Because `beats` is a model state and both tools are deterministic, **scrubbing and replay stay correct**: seek to
+Then every beat the model counts plays one cycle, so 60 beats a minute shows one beat a second and 150 shows 2.5 a second
+(in real time; Mava may also scale the clock to slow the picture down), with no new SVF API beyond the wrap below. Because `beats` is a model state and both tools are deterministic, **scrubbing and replay stay correct**: seek to
 instant `t`, read `beats`, draw. A rate fed to SVF and integrated by the host would drift on a seek; a phase cannot.
 
 This reuses what exists: the host-owned clock (`scene.set_time(t)`), the Prismal `seek` (HI-4.2), and the fact that a `Flow`
@@ -56,8 +55,8 @@ wraps after one lap, so a loop repeats seamlessly (`docs/animation-design.md`, s
    order (a `Grow` pulse on the chamber parts, using the group transforms from C2) and keeps the blood flow in step with it.
    It must be **seamless at the period**: pose at `t` equals pose at `t + T_ref`. A test checks that, over every part and
    particle, which is how a cycle is proven to be a cycle.
-2. **A way to say "this item is a loop".** An item field, `repeat_s: Some(T_ref)`, so a host knows the period, and so the
-   Explorer can loop it. Open question 1 below.
+2. **A way to say "this item is a loop".** Built as `repeats: true` on the item (a flag, not a period: the period is the
+   timeline's duration, so the author cannot state one that disagrees). The host gives the player any time and it wraps.
 3. **Breathing the same way** is the second phase channel (breathing also quickens with exercise). Do not do it in the first
    case; one phase is enough to prove the pattern. The item already has `Breathe(In/Out)`.
 
@@ -105,8 +104,7 @@ Rule for each step: **build it only when a lesson demands it**, as the SVF direc
 
 ## 5. Open questions (for the user)
 
-1. **How an item says it repeats.** An item field `repeat_s` (my recommendation: explicit, testable) versus a convention that
-   a loop item's last beat equals its first. I recommend the field.
+1. ~~How an item says it repeats.~~ Decided and built (2026-12-02): `repeats: true`, period = duration (section 7).
 2. **Who writes the Prismal model.** The Prismal authoring guide is for programming-literate educators. This is a C6-style
    measurement: someone other than Claude writes the heart-rate model and notes the cost.
 3. **Where to test before Mava's element exists.** The web demo can host both: Prismal's WASM player and SVF's WebGPU player
@@ -123,3 +121,17 @@ Rule for each step: **build it only when a lesson demands it**, as the SVF direc
 4. The item header and the in-picture caption state the rate-only simplification.
 5. Prismal side: `beats` and `heart_rate` read as typed values, with a case in Prismal's own `run` blocks checking the rest,
    the steady-state and the recovery against the source numbers.
+
+## 7. Built: the SVF side of the first case (C10, 2026-12-02, branch `c10-heartbeat-cycle`)
+
+- `Timeline::repeats()` and `wrap_cycle_time(t)` (`structure_animation.rs`); item field `repeats`; `StructureScene::repeats()`
+  and `set_cycle_time(t)` (`svf-player`). The Explorer and the web demo loop a repeating timeline instead of stopping.
+- The circulation kit's `Heartbeat` verb (3 s cycle) and `fixtures/items/heartbeat.item.ron`. The ribs and lungs fade to
+  6 % opacity in a story with a heartbeat, so that the heart can be seen.
+- `crates/svf-core/tests/heartbeat_item.rs` (6 tests): the end of the cycle equals its start (broken on purpose: it fails);
+  the atria squeeze before the ventricles and the two sides together; blood is in the squeezing chamber, blue on the right and
+  red on the left; the wrapped time stays inside the cycle; a non-repeating item clamps. Workspace: 779 passed, 0 failed.
+- Stills at 0.01, 0.35, 1.0 and 1.6 s: `docs/evidence/c10-heartbeat/`. Looked at by Claude: the heart is visible with
+  blood in the right chambers, but the chambers are see-through and the squeeze (0.90 and 0.86 of size) is hard to judge
+  from stills. **Not judged live by the user.** A moving look is the first thing to do.
+- Not built: the Prismal heart-rate model, MS-001 (Prismal's side), the glue, the Rux element, the browser proof.

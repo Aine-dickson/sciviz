@@ -579,6 +579,20 @@ impl StructureScene {
         self.time
     }
 
+    /// True when the loaded timeline is a cycle that a host plays again and again (`TimelineDocument::repeats`).
+    pub fn repeats(&self) -> bool {
+        self.timeline.is_some_and(|i| self.structure.timelines()[i].repeats())
+    }
+
+    /// Show the picture for host time `t` of a repeating timeline: `t` is taken modulo the cycle, so a host can pass
+    /// any time (for example the beats a model has counted, times the cycle's length). On a timeline that does not
+    /// repeat it clamps to the timeline, as `set_time` does. Needs a loaded timeline.
+    pub fn set_cycle_time(&mut self, t: f64) -> Result<(), String> {
+        let index = self.timeline.ok_or("no timeline is loaded; press Space")?;
+        let wrapped = self.structure.timelines()[index].wrap_cycle_time(t);
+        self.refresh(self.isolated, self.peeled, self.section, self.shown.clone(), self.view, wrapped)
+    }
+
     /// Move to time `t` (clamped to the timeline); needs a loaded timeline.
     pub fn set_time(&mut self, t: f64) -> Result<(), String> {
         let duration = self.duration().ok_or("no timeline is loaded; press Space")?;

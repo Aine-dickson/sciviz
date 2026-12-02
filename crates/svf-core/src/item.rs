@@ -48,6 +48,10 @@ pub struct ItemDocument {
     #[serde(default)]
     pub notes: Vec<String>,
     pub story: Vec<Beat>,
+    /// The story is one cycle that a host plays again and again, at any speed (heart rate against exercise,
+    /// `docs/svf-prismal-integration.md`). Its end state must equal its start state, which the compiler checks.
+    #[serde(default)]
+    pub repeats: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
@@ -148,6 +152,9 @@ pub enum Verb {
     Flow { food: String, along: Vec<String> },
     /// Biology kit (circulation): one breath, in or out: air in the airway, the lungs, the ribs and the diaphragm move.
     Breathe(Breath),
+    /// Biology kit (circulation): one heartbeat. The atria squeeze, then the ventricles, each while the blood is in it,
+    /// and the blood goes on into the pulmonary trunk and the aorta. Takes exactly `CARDIAC_CYCLE_S`.
+    Heartbeat,
     /// Matter kit: the camera flies into the glass's zoom box; the molecules appear.
     ZoomIn(String),
     /// Matter kit: the camera flies back out to the whole glass.
@@ -681,6 +688,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
             id: "story".to_owned(),
             name: item.title.clone(),
             camera: Some(camera),
+            repeats: item.repeats,
             scenes: vec![SceneDocument { id: "story".to_owned(), beats }],
         }],
         provenance: None,
@@ -700,6 +708,7 @@ impl Verb {
             Self::Dissolve { crystal, .. } => crystal,
             Self::Flow { food, .. } => food,
             Self::Breathe(_) => "breath",
+            Self::Heartbeat => "heart",
         }
     }
 

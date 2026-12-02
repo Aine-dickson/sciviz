@@ -101,9 +101,12 @@ with about 75% confidence that SVF produces valuable output across several subje
 - C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the
   cost, guide section 7) can run at any time; the guide now covers the matter kit too.
 - Candidates, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to
-  prove generality, or the SVF/Prismal integration. **Integration design note written (2026-12-02, not merged, awaiting the user's decision):**
-  `docs/svf-prismal-integration.md`. Mava is the integration point; the first case is heart rate against exercise, with SVF
-  told a cardiac phase as scene time. Needs a cyclic heartbeat in `kits::circulation` and Prismal's MS-001 (typed values).
+  prove generality, or the SVF/Prismal integration. **Integration:** design note `docs/svf-prismal-integration.md` (PR `docs/svf-prismal-integration`, not merged). Mava is the
+  integration point; the first case is heart rate against exercise, SVF told a cardiac phase as scene time. **C10 (branch
+  `c10-heartbeat-cycle`, not merged, user has not seen it live):** the SVF side is built: repeating items (`repeats: true`,
+  `set_cycle_time`), the circulation kit's `Heartbeat`, `fixtures/items/heartbeat.item.ron`, 6 tests, 779 pass in the workspace,
+  stills in `docs/evidence/c10-heartbeat/`. Next: the user watches it (`svf-explorer --structure fixtures\items\heartbeat.item.ron
+  --timeline story`, it loops); then Prismal's MS-001 and the heart-rate model (Prismal side, user's call), then the browser proof.
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified

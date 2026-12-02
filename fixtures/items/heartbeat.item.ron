@@ -1,0 +1,27 @@
+// One heartbeat, written as a repeating item (docs/svf-prismal-integration.md). It is one cycle that ends as it began, so a
+// host can play it again and again at any speed: Mava gives it the number of beats a Prismal model has counted, and the
+// heart beats at the model's rate. The circulation kit owns the beat: the atria squeeze, then the ventricles, each while the
+// blood is in it, and the blood goes on into the pulmonary trunk and the aorta. The author names no colour and no timing.
+Item(
+    id: "heartbeat",
+    title: "One beat of the heart",
+    subject: Biology,
+    idea: "Each beat, the two atria squeeze and push blood into the ventricles, then the two ventricles squeeze and push it out into the arteries.",
+    reference: "To be confirmed by the author: textbook account of the cardiac cycle. Atrial systole fills the ventricles; ventricular systole ejects blood into the pulmonary trunk (to the lungs) and the aorta (to the body); the two sides beat together. Shapes from BodyParts3D (one adult male, data: https://dbarchive.biosciencedbc.jp/en/bodyparts3d/download.html, CC BY-SA).",
+    objects: [
+        Circulation(id: "body", file: "circulation.circulation.ron"),
+    ],
+    labels: ["ra", "rv", "la", "lv"],
+    camera: Some((yaw_deg: 20.0, pitch_deg: -5.0, zoom: 3.2, target: Some((10.0, 64.0, 10.0)))),
+    notes: [
+        "This is one beat, drawn at one fixed shape, played again and again. When the beat is faster, every part of it is faster in proportion. A real heart does not do this: when the beat speeds up, the filling time between squeezes shrinks much more than the squeeze itself. The picture shows how often the heart beats, not how the beat changes.",
+        "The chambers shrink by chosen amounts (the atria to 0.90 and the ventricles to 0.86 of their drawn size) and the blood is drawn at a different speed in each chamber so that it is in a chamber exactly while the chamber squeezes. Real chambers do not shrink evenly, and the valves are not in the data. The size of each beat is the same however fast it comes; a real heart pumps a different volume per beat as the rate changes.",
+    ],
+    repeats: true,
+    story: [
+        Beat(id: Some("beat"),
+             say: "Each beat, the two atria squeeze and push blood into the ventricles. Then the two ventricles squeeze and push it out into the arteries.",
+             do: [Heartbeat],
+             hold_s: Some(3.0)),
+    ],
+)

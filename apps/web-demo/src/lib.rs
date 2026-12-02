@@ -181,14 +181,16 @@ impl ApplicationHandler for App {
                 if s.playing {
                     let dt = s.last_ms.map_or(0.0, |l| (now - l) / 1000.0);
                     let duration = s.scene.duration().unwrap_or(0.0);
-                    let t = (s.scene.time() + dt).min(duration);
-                    if s.scene.set_time(t).is_ok() {
+                    let repeats = s.scene.repeats();
+                    let t = if repeats { s.scene.time() + dt } else { (s.scene.time() + dt).min(duration) };
+                    let shown = if repeats { s.scene.set_cycle_time(t) } else { s.scene.set_time(t) };
+                    if shown.is_ok() {
                         let _ = upload_structure(&s.scene, renderer);
                         if let Ok(Some(camera)) = s.scene.timeline_camera() {
                             let _ = renderer.set_camera(camera);
                         }
                     }
-                    if t >= duration {
+                    if t >= duration && !repeats {
                         s.playing = false;
                     }
                 }

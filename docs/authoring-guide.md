@@ -60,6 +60,9 @@ You never write a position, a size or a time. The kit places everything, and the
   pause. Start an open route with two names if the first is `la` or `ra` (several vessels reach them). `Breathe(In)`
   and `Breathe(Out)` move ribs, diaphragm, lungs and air; a breath in comes only from rest, and out only after one in.
   Parts to label: also `right-lung`, `left-lung`, `diaphragm`. Example: `fixtures/items/breathing-circulation.item.ron`.
+  `Heartbeat` is one beat (3 s): the two atria squeeze, then the two ventricles, then the blood goes on into the pulmonary
+  trunk and the aorta; the ribs and lungs fade so that the heart can be seen. Use it with `repeats: true` on the item and
+  `hold_s: Some(3.0)` on the beat, for a cycle a host plays again and again (`fixtures/items/heartbeat.item.ron`).
 
 **Matter.**
 

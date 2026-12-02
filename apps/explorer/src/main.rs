@@ -531,10 +531,13 @@ impl Explorer {
         let target = scene.time() + elapsed;
         let started = std::time::Instant::now();
         let end = scene.duration().unwrap_or(0.0);
-        if let Err(error) = scene.set_time(target) {
+        // A repeating timeline (a heartbeat) plays round and round; any other stops at its end.
+        let repeats = scene.repeats();
+        let shown = if repeats { scene.set_cycle_time(target) } else { scene.set_time(target) };
+        if let Err(error) = shown {
             eprintln!("{error}");
             scene.playing = false;
-        } else if target >= end {
+        } else if target >= end && !repeats {
             scene.playing = false;
         }
         let posed = started.elapsed();

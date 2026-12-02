@@ -55,6 +55,19 @@ const LATERAL_MM: f64 = 2.5;
 const LUNG_AIR_COUNT: usize = 24;
 const LUNG_AIR_STEP_MM: f64 = 2.0;
 const SETTLE_S: f64 = 0.001;
+/// How long one heartbeat takes in the picture. A host that plays the item as a cycle shows one cycle per beat, so the
+/// authored length only fixes how the blood moves within a beat. The picture is not a measured cardiac cycle.
+pub const CARDIAC_CYCLE_S: f64 = 3.0;
+/// A heartbeat starts this long after its cycle does, so that the first frame of a cycle is at rest.
+const BEAT_LEAD_S: f64 = 0.1;
+/// How long both atria squeeze, and how long both ventricles do.
+const ATRIA_S: f64 = 0.5;
+const VENTRICLES_S: f64 = 0.8;
+/// How far a chamber shrinks (a multiple of its drawn size, about its centre) at the height of its squeeze.
+const ATRIUM_SQUEEZE: f64 = 0.90;
+const VENTRICLE_SQUEEZE: f64 = 0.86;
+/// The opacity of the rib cage and lungs (their descendants too) in a story with a heartbeat.
+const HEART_VIEW_OPACITY: f64 = 0.06;
 
 const POOR_TINT: (f64, f64, f64) = (0.30, 0.40, 0.85);
 const RICH_TINT: (f64, f64, f64) = (0.85, 0.22, 0.22);
@@ -101,6 +114,8 @@ pub struct CirculationKit {
     ribs: Vec<Rib>,
     flows: usize,
     breaths: usize,
+    /// Heartbeats in the story: with any, the rib cage and the lungs are faded so that the heart can be seen.
+    heartbeats: usize,
     /// True between a breath in and the breath out that follows.
     inflated: bool,
 }
@@ -350,7 +365,7 @@ impl CirculationKit {
             "The diaphragm moves as one piece. A real diaphragm also flattens, which the engine cannot draw. The breastbone and rib cartilages do not move, although a real breath lifts the breastbone. The breath is slow and deep so that it can be seen; a resting breath is much smaller.".to_owned(),
             format!("The data is released under CC BY-SA. {}", circulation.provenance.attribution),
         ];
-        Ok((Self { file: circulation, lungs, ribs, flows: 0, breaths: 0, inflated: false }, build))
+        Ok((Self { file: circulation, lungs, ribs, flows: 0, breaths: 0, heartbeats: 0, inflated: false }, build))
     }
 
     /// The file the kit was built from.
@@ -409,6 +424,7 @@ impl CirculationKit {
                 }).sum()
             }
             Verb::Breathe(_) => BREATH_S,
+            Verb::Heartbeat => CARDIAC_CYCLE_S,
             _ => 0.0,
         }
     }
@@ -417,6 +433,7 @@ impl CirculationKit {
         match verb {
             Verb::Flow { food, along } => self.flow(food, along, at),
             Verb::Breathe(breath) => self.breathe(*breath, at),
+            Verb::Heartbeat => self.heartbeat(at),
             other => Err(ItemError::Invalid(format!("{other:?} is not a circulation verb"))),
         }
     }
@@ -584,8 +601,72 @@ impl CirculationKit {
         Ok(out)
     }
 
+    /// One heartbeat, as a cycle that ends as it began. Both atria squeeze while the blood is in them, then both
+    /// ventricles, then the blood runs on into the pulmonary trunk and the ascending aorta. The two sides move together,
+    /// as the real ones do. Each chamber's blood runs through its path in exactly the time the chamber squeezes, so
+    /// the blood's speed differs from chamber to chamber, which the item says.
+    fn heartbeat(&mut self, at: f64) -> Result<Vec<Timed>, ItemError> {
+        self.heartbeats += 1;
+        self.flows += 1;
+        let n = self.flows;
+        let atria_at = at + BEAT_LEAD_S;
+        let ventricles_at = atria_at + ATRIA_S;
+        let ejection_at = ventricles_at + VENTRICLES_S;
+        let mut out = Vec::new();
+        for (side, (atrium, ventricle, artery)) in [("ra", "rv", "pulmonary-trunk"), ("la", "lv", "ascending-aorta")].into_iter().enumerate() {
+            let passage = |segment: &str| {
+                self.file.passages.iter().find(|p| p.segment == segment).ok_or_else(|| ItemError::Invalid(format!("the circulation file has no passage for '{segment}', which a heartbeat needs")))
+            };
+            let artery_s = length(&passage(artery)?.centreline) / BLOOD_SPEED_MM_S;
+            if ejection_at + artery_s > at + CARDIAC_CYCLE_S - 0.1 {
+                return Err(ItemError::Invalid(format!("blood needs {artery_s:.1} s to cross the {artery}, which does not fit the {CARDIAC_CYCLE_S} s heartbeat")));
+            }
+            for (k, (segment, start, for_s, squeeze)) in [(atrium, atria_at, ATRIA_S, ATRIUM_SQUEEZE), (ventricle, ventricles_at, VENTRICLES_S, VENTRICLE_SQUEEZE), (artery, ejection_at, artery_s, 1.0)].into_iter().enumerate() {
+                let p = passage(segment)?;
+                if squeeze < 1.0 {
+                    let half = for_s / 2.0;
+                    out.push(Timed { at: start, action: ActionDocument::Grow { part: segment.to_owned(), to: squeeze, each: false, for_s: half, at_s: 0.0, ease: Ease::Smooth } });
+                    out.push(Timed { at: start + half, action: ActionDocument::Grow { part: segment.to_owned(), to: 1.0, each: false, for_s: half, at_s: 0.0, ease: Ease::Smooth } });
+                }
+                let len = length(&p.centreline);
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let count = ((len / BLOOD_SPACING_MM).round() as usize).clamp(MIN_PARTICLES, MAX_PARTICLES);
+                let (colour, key) = match self.file.segments.iter().find(|s| s.id == segment).and_then(|s| s.state) {
+                    Some(BloodState::OxygenRich) => (RICH_PARTICLE, "Oxygen-rich blood"),
+                    _ => (POOR_PARTICLE, "Oxygen-poor blood"),
+                };
+                out.push(Timed {
+                    at: start,
+                    action: ActionDocument::Flow {
+                        id: format!("beat-{n}-{side}-{k}"),
+                        count,
+                        path: p.centreline.iter().map(|&q| tuple(q)).collect(),
+                        corner_radius: None,
+                        point_spacing: None,
+                        speed: len / for_s,
+                        lateral: LATERAL_MM,
+                        seed: 2000 * n as u64 + 10 * side as u64 + k as u64,
+                        particle_radius: BLOOD_RADIUS_MM,
+                        colour,
+                        for_s,
+                        at_s: 0.0,
+                        key: Some(key.to_owned()),
+                    },
+                });
+            }
+        }
+        Ok(out)
+    }
+
     /// The rest state the story starts in, set at time 0 over a moment: the authored geometry is full inspiration.
     pub fn consequences(&self, _end: f64) -> Result<Vec<Timed>, ItemError> {
-        Ok(self.move_thorax(0.0, SETTLE_S, REST_LUNG_SCALE, -1.0, Ease::Smooth))
+        let mut out = self.move_thorax(0.0, SETTLE_S, REST_LUNG_SCALE, -1.0, Ease::Smooth);
+        if self.heartbeats > 0 {
+            // The ribs and lungs stand between the learner and the heart: fade them back, over the same first moment.
+            for part in ["rib-cage", "lungs"] {
+                out.push(Timed { at: 0.0, action: ActionDocument::Fade { part: part.to_owned(), to: HEART_VIEW_OPACITY, for_s: SETTLE_S, at_s: 0.0, ease: Ease::Smooth } });
+            }
+        }
+        Ok(out)
     }
 }
