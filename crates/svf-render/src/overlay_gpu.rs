@@ -99,11 +99,11 @@ impl OverlayRenderer {
         });
         const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
             wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4];
-        let buffers = [Some(wgpu::VertexBufferLayout {
+        let buffers = [wgpu::VertexBufferLayout {
             array_stride: size_of::<OverlayVertex>() as wgpu::BufferAddress,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &ATTRIBUTES,
-        })];
+        }];
         let targets = [Some(wgpu::ColorTargetState {
             format,
             blend: Some(wgpu::BlendState::ALPHA_BLENDING),

@@ -448,7 +448,6 @@ impl SceneRenderer {
                 power_preference: wgpu::PowerPreference::HighPerformance,
                 compatible_surface: Some(&surface),
                 force_fallback_adapter: false,
-                apply_limit_buckets: false,
             })
             .await
             .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
@@ -517,7 +516,7 @@ impl SceneRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &VERTEX_ATTRIBUTES,
         };
-        let vertex_buffers = [Some(vertex_layout)];
+        let vertex_buffers = [vertex_layout];
         let color_targets = [Some(wgpu::ColorTargetState {
             format: config.format,
             blend: None,
@@ -568,7 +567,7 @@ impl SceneRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &MESH_ATTRIBUTES,
         };
-        let mesh_buffers = [Some(mesh_layout)];
+        let mesh_buffers = [mesh_layout];
         let mesh_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("svf-indexed-triangle-mesh-pipeline"),
             layout: Some(&pipeline_layout),
@@ -659,7 +658,7 @@ impl SceneRenderer {
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &PART_ATTRIBUTES,
         };
-        let part_buffers = [Some(part_layout)];
+        let part_buffers = [part_layout];
         let part_pipeline_for = |label: &str, depth: wgpu::DepthStencilState, targets: &[Option<wgpu::ColorTargetState>]| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
@@ -1078,7 +1077,7 @@ impl SceneRenderer {
 
         self.queue.submit([encoder.finish()]);
         self.window.pre_present_notify();
-        self.queue.present(frame);
+        frame.present();
         Ok(())
     }
 
@@ -1275,9 +1274,7 @@ impl SceneRenderer {
 
         let mut rgba = Vec::with_capacity(unpadded_row as usize * height as usize);
         {
-            let mapped = readback.slice(..).get_mapped_range().map_err(|error| {
-                RenderError::CaptureFailed(format!("could not read mapped buffer: {error}"))
-            })?;
+            let mapped = readback.slice(..).get_mapped_range();
             for row in mapped.chunks(padded_row as usize).take(height as usize) {
                 for pixel in row[..unpadded_row as usize].chunks_exact(4) {
                     if swap_channels {

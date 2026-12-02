@@ -20,7 +20,7 @@ repository = ""
 authors = []
 
 [workspace.dependencies]
-wgpu = "30.0.1"
+wgpu = "29.0.4"
 winit = "0.30.13"
 pollster = "0.4"
 tracing = "0.1"
