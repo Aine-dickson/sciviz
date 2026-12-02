@@ -12,7 +12,7 @@ use svf_player::{
 
 use svf_core::{
     boundary_axial_glyphs::{build_boundary_axial_glyphs, BoundaryAxialGlyphOptions3, BoundaryAxialGlyphSet3},
-    camera::{Camera3, LookAtCamera, PerspectiveProjection, Projection3},
+    camera::Camera3,
     vector_glyphs::{build_vector_glyphs, VectorGlyphSet3, VectorScalePolicy3},
     vector_visualization::{analyze_vector_sources, resolve_vector_sources},
     dataset::{Dataset, DatasetField, DatasetGeometry},
@@ -24,7 +24,6 @@ use svf_core::{
         ColorMap, ColorRgba, MappedSurface3, ScalarRangeMode,
         SurfaceProvenance3,
     },
-    spatial::{WorldPoint3, WorldVector3},
     surface_triangulation::TriangulatedSurface3,
     vtk_legacy::parse_legacy_ascii_unstructured_grid,
 };
@@ -673,6 +672,7 @@ fn validate_render_mesh(mesh: &TriangleMesh3) -> Result<(), String> {
 mod tests {
     use super::*;
     use svf_core::{
+        spatial::WorldPoint3,
         fields::{FieldMetadata, ScalarField, VectorBasis3, VectorField3, VectorValue3},
         sampling::{NonFiniteValue, SampleValue},
         unstructured::{CellType3, UnstructuredGrid3},

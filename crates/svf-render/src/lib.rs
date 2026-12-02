@@ -9,6 +9,7 @@ use std::{error::Error, fmt, mem::size_of, num::NonZeroU64, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
 
+pub use wgpu;
 pub mod overlay;
 mod overlay_gpu;
 mod parts;

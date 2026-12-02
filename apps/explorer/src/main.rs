@@ -4,7 +4,7 @@ mod screenshot;
 mod vtk_loading;
 mod vsepr_demo;
 
-use svf_player::{camera_setup, structure_view};
+use svf_player::structure_view;
 use vtk_loading::ImportedScene;
 
 use svf_core::{
@@ -278,23 +278,7 @@ impl Explorer {
         let (Some(scene), Some(renderer)) = (self.structure_scene.as_ref(), self.renderer.as_mut()) else {
             return;
         };
-        let current = *renderer.camera();
-        let camera = match current.projection().with_aspect_ratio(f64::from(size[0]) / f64::from(size[1].max(1))) {
-            Ok(projection) => svf_core::camera::Camera3::new(*current.look_at(), projection),
-            Err(_) => current,
-        };
-        let (caption, key, labels) = scene.overlay_items(&camera, size);
-        let input = svf_render::overlay::OverlayInput {
-            size: [f64::from(size[0]), f64::from(size[1])],
-            caption: caption.as_deref(),
-            key: &key,
-            labels: &labels,
-        };
-        let in_front = |label: &svf_render::overlay::ScreenLabel, at: [f64; 2]| {
-            label.cover.as_ref().is_some_and(|c| scene.leader_runs_in_front(&camera, size, c, at))
-        };
-        let (overlay, _) = svf_render::overlay::compose_overlay_with(&mut self.text_kit, &input, &in_front);
-        renderer.set_overlay(&overlay, &self.text_kit);
+        svf_player::frame::refresh_overlay(scene, renderer, &mut self.text_kit, size);
     }
 
     fn inspect_cursor_position(&mut self, log_details: bool) {
@@ -446,17 +430,7 @@ impl Explorer {
     /// Send the scene's current picture to the renderer: by the part path (the authored mesh stays on the GPU and
     /// only each part's map, colour and opacity are sent), or, with a section, as one posed and cut mesh.
     fn upload_structure(scene: &structure_view::StructureScene, renderer: &mut SceneRenderer) -> Result<(), svf_render::RenderError> {
-        match scene.part_frame() {
-            Some(frame) => {
-                if !renderer.part_path() {
-                    let full = scene.full_geometry();
-                    let ranges: Vec<(usize, usize)> = full.ranges().iter().map(|r| (r.first_triangle, r.triangle_count)).collect();
-                    renderer.set_part_mesh(full.mesh(), full.colours(), &ranges)?;
-                }
-                renderer.set_part_frame(&frame.draws, frame.particles.as_ref().map(|(mesh, colours)| (mesh, colours.as_slice())))
-            }
-            None => renderer.replace_coloured_mesh_rgba(scene.mesh(), scene.rgba()),
-        }
+        svf_player::frame::upload_structure(scene, renderer)
     }
 
     /// Send the scene's current picture (and optionally its camera) to the

@@ -4,8 +4,10 @@
 //!
 //! - [`structure_view`]: the loaded structure, its timeline clock, camera, sections and peeling, picking, labels.
 //! - [`camera_setup`]: yaw, pitch, zoom and target applied to a fitted camera.
+//! - [`frame`]: make a renderer for a scene, send it the current picture and overlay.
 //! - [`fit`]: fitting a camera to a mesh, and flag parsers.
 
 pub mod camera_setup;
 pub mod fit;
+pub mod frame;
 pub mod structure_view;
