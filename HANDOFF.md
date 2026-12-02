@@ -1,6 +1,6 @@
 # SVF handoff
 
-Last updated: 2026-12-02 (C8 built on its branch; C7 merged). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
+Last updated: 2026-12-02 (C8 and C9 merged). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
 (everything up to this date) and `docs/MILESTONES.md`. Design contracts live in `docs/<feature>.md`.
 
 ## Objective
@@ -81,7 +81,7 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-- **C9, a portable player (2026-12-02), branch `c9-portable-player` (off the C8 branch; local, not pushed, no PR).** Plan:
+- **C9, a portable player: merged (#90, 2026-12-02).** Plan:
   `C:/Users/USER/.claude/plans/partitioned-dreaming-wind-of-5191df2f-e46d-4c64-ab04-dba11c83c1c7.md`. Contract and results:
   `docs/embedding.md`. Done: SVF on **wgpu 29** (Rux's version); renderer draws to a window or a host-owned texture, winit
   optional; new crate `svf-player` (scene, camera, frame glue, moved out of the Explorer); headless example identical to the
@@ -91,16 +91,16 @@ with about 75% confidence that SVF produces valuable output across several subje
   compile-checked only.
   The item bundle (B3) is built too: `svf_core::bundle`, the `bundle` example, `?bundle=` in the web demo (`docs/embedding.md`, "Item bundle").
   **Not done:** WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
-  **Next action:** ask the user to review C9 and decide on a PR (the branch is local, off the C8 branch); the Rux element is Rux's side.
+  **Next action:** the user chooses (see the candidates below). The Rux element is Rux's side.
 - **Decision (2026-12-02): WebGL2 is a planned future feature, not scheduled.** Initial clients are expected to be on mid-range
   or better devices, so the web target is WebGPU-only for now. Revisit if learners turn out to be on older phones or school
   hardware. Cost: a second part-drawing path without storage buffers (`docs/embedding.md`). Deadline pressure: no further
   optimising for now.
-- **C8** (glass of water, `kits::matter`) is PR #89, open; the user said "not bad" after a live look and has not said merge.
+- **C8** (glass of water, `kits::matter`) is merged (#89, 2026-12-02).
 - Mava is built in **Ruxlang** (the user's UI language, `Mobile/UI research`). The brief for the Mava session is `docs/svf-for-mava.md`.
 - C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the
   cost, guide section 7) can run at any time; the guide now covers the matter kit too.
-- Candidates after C8, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to
+- Candidates, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to
   prove generality, or the SVF/Prismal integration (deferred).
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
