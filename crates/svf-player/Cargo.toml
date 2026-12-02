@@ -1,0 +1,11 @@
+[package]
+name = "svf-player"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host-neutral SVF player: scene state, clock, camera and picking, with no window type"
+
+[dependencies]
+svf-core = { path = "../svf-core" }
+svf-render = { path = "../svf-render", default-features = false }

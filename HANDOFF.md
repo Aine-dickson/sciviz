@@ -81,14 +81,23 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-- **C8, a glass of water and a zoom into its molecules, is built (2026-12-02) on branch `c8-water-particle-view` (local, not
-  pushed, no PR).** Design and results: `docs/particle-view.md`. Item: `fixtures/items/water-molecules.item.ron`
-  (7 beats). New: camera target and geometric zoom, molecule particles, filled start with a minimum gap, `kits::matter`.
-  The box is a magnified inset (about 1.3 million times), stated in the label and file header.
-  - **The user hand-tests it:** `targetelease\svf-explorer.exe --structure fixtures\items\water-molecules.item.ron --timeline story`
-    (rebuild first; close any running Explorer, it locks the exe). Look at the pace of the zoom, whether the molecules read
-    clearly, and the captions.
-  - **Then:** push, open the PR, merge only with the user's OK. Changes the user asks for in the item are Sonnet work.
+- **C9, a portable player (2026-12-02), branch `c9-portable-player` (off the C8 branch; local, not pushed, no PR).** Plan:
+  `C:/Users/USER/.claude/plans/partitioned-dreaming-wind-of-5191df2f-e46d-4c64-ab04-dba11c83c1c7.md`. Contract and results:
+  `docs/embedding.md`. Done: SVF on **wgpu 29** (Rux's version); renderer draws to a window or a host-owned texture, winit
+  optional; new crate `svf-player` (scene, camera, frame glue, moved out of the Explorer); headless example identical to the
+  windowed frame; `apps/web-demo` runs in a browser on WebGPU at 59 frames a second; Android compile-checked.
+  Pointer input (mouse and touch) is now in `svf-player::pointer`, used by the Explorer and `apps/web-demo`; verified with real
+  input in the Explorer window and in a browser (`docs/embedding.md`, "Pointer input"). Touch in the Explorer window is
+  compile-checked only.
+  The item bundle (B3) is built too: `svf_core::bundle`, the `bundle` example, `?bundle=` in the web demo (`docs/embedding.md`, "Item bundle").
+  **Not done:** WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
+  **Next action:** ask the user to review C9 and decide on a PR (the branch is local, off the C8 branch); the Rux element is Rux's side.
+- **Decision (2026-12-02): WebGL2 is a planned future feature, not scheduled.** Initial clients are expected to be on mid-range
+  or better devices, so the web target is WebGPU-only for now. Revisit if learners turn out to be on older phones or school
+  hardware. Cost: a second part-drawing path without storage buffers (`docs/embedding.md`). Deadline pressure: no further
+  optimising for now.
+- **C8** (glass of water, `kits::matter`) is PR #89, open; the user said "not bad" after a live look and has not said merge.
+- Mava is built in **Ruxlang** (the user's UI language, `Mobile/UI research`). The brief for the Mava session is `docs/svf-for-mava.md`.
 - C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the
   cost, guide section 7) can run at any time; the guide now covers the matter kit too.
 - Candidates after C8, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to

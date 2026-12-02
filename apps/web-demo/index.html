@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SVF in a browser (proof)</title>
+<style>
+  html, body { margin: 0; background: #1b1f27; color: #cdd6f4; font: 14px system-ui, sans-serif; }
+  canvas { display: block; width: 1280px; height: 800px; }
+  p { margin: 8px 12px; }
+</style>
+<canvas id="svf-canvas" width="1280" height="800"></canvas>
+<p>SVF player on wasm. <code>?t=26</code> shows that second, paused; <code>?play=1</code> plays.</p>
+<script>
+  // ?nogpu=1 hides WebGPU so the renderer takes its WebGL2 path (a test of the fallback).
+  if (location.search.includes("nogpu")) Object.defineProperty(Navigator.prototype, "gpu", { get() { return undefined; } });
+</script>
+<script type="module">
+  import init from "./pkg/svf_web_demo.js";
+  init().catch((e) => { window.svf_error = String(e); console.error(e); });
+</script>

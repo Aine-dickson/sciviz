@@ -21,7 +21,7 @@ use svf_render::PartDraw;
 
 use crate::{
     camera_setup::{apply_camera_setup, CameraSetup},
-    vtk_loading::{fit_camera, parse_finite_f64, parse_positive_f64},
+    fit::{fit_camera, parse_finite_f64, parse_positive_f64},
 };
 
 #[derive(Clone, Debug, PartialEq)]

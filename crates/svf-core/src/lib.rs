@@ -16,6 +16,7 @@ pub mod geometry;
 pub mod image_volume;
 pub mod isosurface;
 pub mod isosurface_field_transfer;
+pub mod bundle;
 pub mod item;
 pub mod kits;
 pub mod mesh_repair;

@@ -3,11 +3,14 @@ resolver = "2"
 members = [
     "crates/svf-core",
     "crates/svf-render",
+    "crates/svf-player",
     "apps/explorer",
+    "apps/web-demo",
 ]
 default-members = [
     "crates/svf-core",
     "crates/svf-render",
+    "crates/svf-player",
     "apps/explorer",
 ]
 
@@ -20,7 +23,7 @@ repository = ""
 authors = []
 
 [workspace.dependencies]
-wgpu = "30.0.1"
+wgpu = "29.0.4"
 winit = "0.30.13"
 pollster = "0.4"
 tracing = "0.1"
