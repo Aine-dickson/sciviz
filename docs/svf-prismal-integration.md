@@ -130,7 +130,7 @@ Rule for each step: **build it only when a lesson demands it**, as the SVF direc
   6 % opacity in a story with a heartbeat, so that the heart can be seen.
 - `crates/svf-core/tests/heartbeat_item.rs` (6 tests): the end of the cycle equals its start (broken on purpose: it fails);
   the atria squeeze before the ventricles and the two sides together; blood is in the squeezing chamber, blue on the right and
-  red on the left; the wrapped time stays inside the cycle; a non-repeating item clamps. Workspace: 779 passed, 0 failed.
+  red on the left; the wrapped time stays inside the cycle; a non-repeating item clamps. Plus `svf-player` test `a_repeating_timeline_wraps_any_host_time_and_a_plain_one_clamps` (the player call, on the real item). Workspace: 780 passed, 0 failed.
 - Stills at 0.01, 0.35, 1.0 and 1.6 s: `docs/evidence/c10-heartbeat/`. Looked at by Claude: the heart is visible with
   blood in the right chambers, but the chambers are see-through and the squeeze (0.90 and 0.86 of size) is hard to judge
   from stills. **Not judged live by the user.** A moving look is the first thing to do.

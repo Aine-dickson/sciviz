@@ -104,7 +104,7 @@ with about 75% confidence that SVF produces valuable output across several subje
   prove generality, or the SVF/Prismal integration. **Integration:** design note `docs/svf-prismal-integration.md` (PR `docs/svf-prismal-integration`, not merged). Mava is the
   integration point; the first case is heart rate against exercise, SVF told a cardiac phase as scene time. **C10 (branch
   `c10-heartbeat-cycle`, not merged, user has not seen it live):** the SVF side is built: repeating items (`repeats: true`,
-  `set_cycle_time`), the circulation kit's `Heartbeat`, `fixtures/items/heartbeat.item.ron`, 6 tests, 779 pass in the workspace,
+  `set_cycle_time`), the circulation kit's `Heartbeat`, `fixtures/items/heartbeat.item.ron`, 7 tests (6 in svf-core, 1 in svf-player), 780 pass in the workspace,
   stills in `docs/evidence/c10-heartbeat/`. Next: the user watches it (`svf-explorer --structure fixtures\items\heartbeat.item.ron
   --timeline story`, it loops); then Prismal's MS-001 and the heart-rate model (Prismal side, user's call), then the browser proof.
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).

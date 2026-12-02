@@ -1042,6 +1042,30 @@ mod tests {
     }
 
     #[test]
+    fn a_repeating_timeline_wraps_any_host_time_and_a_plain_one_clamps() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/items/heartbeat.item.ron");
+        let config = parse_structure_args(&args(&["x", "--structure", path, "--timeline", "story"])).unwrap().unwrap();
+        let mut beating = StructureScene::load(&config).expect("the heartbeat item loads");
+        assert!(beating.repeats());
+        let cycle = beating.duration().unwrap();
+        // The beats a model has counted, times the cycle: 7.5 s into a 3 s cycle is 1.5 s.
+        beating.set_cycle_time(7.5).unwrap();
+        assert!((beating.time() - (7.5 - 2.0 * cycle)).abs() < 1e-9, "time {}", beating.time());
+        let once = beating.pose().unwrap();
+        beating.set_cycle_time(7.5 + 5.0 * cycle).unwrap();
+        assert_eq!(beating.pose().unwrap(), Pose { time: beating.time(), ..once }, "the same phase shows the same picture");
+        beating.set_cycle_time(4.0 * cycle).unwrap();
+        assert!(beating.time() > 0.0 && beating.time() < cycle, "a whole number of cycles stays inside the cycle: {}", beating.time());
+        // The stem's timeline does not repeat: the same call behaves as set_time does.
+        let mut plain = scene();
+        plain.load_timeline(0, 0.0).unwrap();
+        assert!(!plain.repeats());
+        let end = plain.duration().unwrap();
+        plain.set_cycle_time(end + 50.0).unwrap();
+        assert!((plain.time() - end).abs() < 1e-12);
+    }
+
+    #[test]
     fn parses_structure_flags_and_rejects_bad_ones() {
         assert_eq!(parse_structure_args(&args(&["x"])).unwrap(), None);
         let c = parse_structure_args(&args(&[
