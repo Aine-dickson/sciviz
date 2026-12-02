@@ -229,6 +229,7 @@ fn view_state(structure: &Structure, index: usize) -> ViewState {
             yaw_degrees: Some(c.yaw_deg),
             pitch_degrees: Some(c.pitch_deg),
             zoom_factor: Some(c.zoom),
+            target: c.target,
         }),
         shown: view.show().to_vec(),
         peeled: view.peel(),
@@ -377,6 +378,7 @@ impl StructureScene {
                 yaw_degrees: setup.yaw_degrees.or(state.setup.yaw_degrees),
                 pitch_degrees: setup.pitch_degrees.or(state.setup.pitch_degrees),
                 zoom_factor: setup.zoom_factor.or(state.setup.zoom_factor),
+                target: setup.target.or(state.setup.target),
             },
         };
         let camera = apply_camera_setup(&fitted, &wanted)?;
@@ -615,6 +617,7 @@ impl StructureScene {
             yaw_degrees: Some(c.yaw_deg),
             pitch_degrees: Some(c.pitch_deg),
             zoom_factor: Some(c.zoom),
+            target: c.target,
         };
         apply_camera_setup(&self.fitted, &setup).map(Some)
     }

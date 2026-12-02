@@ -94,6 +94,9 @@ pub struct ViewCamera {
     pub yaw_deg: f64,
     pub pitch_deg: f64,
     pub zoom: f64,
+    /// The point the camera looks at, in world coordinates. `None` keeps the fitted camera's own target.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<[f64; 3]>,
 }
 
 /// A view's section plane. `offset` is along `axis`; `flip` keeps the other side.
@@ -227,7 +230,9 @@ pub(crate) fn validate_views(
             });
         }
         if let Some(c) = &d.camera {
-            if !(c.yaw_deg.is_finite() && c.pitch_deg.is_finite() && c.zoom.is_finite() && c.zoom > 0.0) {
+            if !(c.yaw_deg.is_finite() && c.pitch_deg.is_finite() && c.zoom.is_finite() && c.zoom > 0.0)
+                || c.target.is_some_and(|t| !t.iter().all(|v| v.is_finite()))
+            {
                 return Err(StructureError::InvalidView {
                     view: d.id.clone(),
                     reason: "camera angles must be finite and zoom positive",

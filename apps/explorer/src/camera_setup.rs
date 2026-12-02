@@ -18,8 +18,9 @@
 //!   `fitted distance / factor`, so a factor above 1 moves closer.
 
 use svf_core::{
-    camera::Camera3,
+    camera::{Camera3, LookAtCamera},
     camera_navigation::{self, CameraNavigationConfig},
+    spatial::WorldPoint3,
 };
 
 /// Pole margin used by interactive navigation (`CameraNavigationConfig::for_camera`).
@@ -34,12 +35,25 @@ pub struct CameraSetup {
     pub yaw_degrees: Option<f64>,
     pub pitch_degrees: Option<f64>,
     pub zoom_factor: Option<f64>,
+    /// Look at this world point instead of the fitted target (the camera moves with it, keeping its offset).
+    pub target: Option<[f64; 3]>,
 }
 
 impl CameraSetup {
     pub fn is_requested(&self) -> bool {
-        self.yaw_degrees.is_some() || self.pitch_degrees.is_some() || self.zoom_factor.is_some()
+        self.yaw_degrees.is_some() || self.pitch_degrees.is_some() || self.zoom_factor.is_some() || self.target.is_some()
     }
+}
+
+/// The camera moved so that it looks at `target`, with the same offset, up and projection.
+fn retarget(camera: &Camera3, target: [f64; 3]) -> Result<Camera3, String> {
+    let pose = camera.look_at();
+    let wanted = WorldPoint3::new(target[0], target[1], target[2]);
+    let shift = wanted.to_vector() - pose.target().to_vector();
+    let position = WorldPoint3::from_vector(pose.position().to_vector() + shift);
+    let look = LookAtCamera::new(position, wanted, pose.up())
+        .map_err(|error| format!("camera setup: target {target:?}: {error}"))?;
+    Ok(Camera3::new(look, *camera.projection()))
 }
 
 /// Apply the requested view to the fitted camera. With nothing requested the
@@ -48,6 +62,16 @@ pub fn apply_camera_setup(fitted: &Camera3, setup: &CameraSetup) -> Result<Camer
     if !setup.is_requested() {
         return Ok(*fitted);
     }
+    // A target moves the whole fitted camera (position and target together), so the offset and the zoom limits
+    // stay those of the fitted camera.
+    let retargeted;
+    let fitted = match setup.target {
+        Some(t) => {
+            retargeted = retarget(fitted, t)?;
+            &retargeted
+        }
+        None => fitted,
+    };
     let limits = CameraNavigationConfig::for_camera(fitted)
         .map_err(|error| format!("camera setup: {error}"))?;
     let (minimum, maximum) = (limits.min_distance(), limits.max_distance());
@@ -190,11 +214,37 @@ mod tests {
             yaw_degrees: Some(-40.0),
             pitch_degrees: Some(-15.0),
             zoom_factor: Some(3.0),
+            target: None,
         };
         let first = apply_camera_setup(&camera_on_z(10.0), &setup).unwrap();
         let second = apply_camera_setup(&camera_on_z(10.0), &setup).unwrap();
         assert_eq!(first, second);
         assert!((distance(&first) - 10.0 / 3.0).abs() < 1.0e-9);
+    }
+
+    #[test]
+    fn a_target_moves_the_camera_with_it_and_keeps_the_offset_and_zoom_limits() {
+        let fitted = camera_on_z(10.0);
+        let moved = apply_camera_setup(
+            &fitted,
+            &CameraSetup { target: Some([5.0, -2.0, 1.0]), ..CameraSetup::default() },
+        ).unwrap();
+        assert_eq!(moved.look_at().target().to_vector().to_array(), [5.0, -2.0, 1.0]);
+        assert!((distance(&moved) - 10.0).abs() < 1.0e-9);
+        let offset = |c: &Camera3| c.look_at().position().to_vector() - c.look_at().target().to_vector();
+        assert!((offset(&moved) - offset(&fitted)).length() < 1.0e-12);
+        // Zoom is a factor on the fitted distance, about the new target.
+        let zoomed = apply_camera_setup(
+            &fitted,
+            &CameraSetup { target: Some([5.0, -2.0, 1.0]), zoom_factor: Some(40.0), ..CameraSetup::default() },
+        ).unwrap();
+        assert!((distance(&zoomed) - 0.25).abs() < 1.0e-9);
+        assert_eq!(zoomed.look_at().target(), moved.look_at().target());
+        // No target: unchanged from before.
+        assert_eq!(
+            apply_camera_setup(&fitted, &CameraSetup::default()).unwrap(),
+            fitted
+        );
     }
 
     #[test]

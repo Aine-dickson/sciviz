@@ -263,7 +263,7 @@ impl CirculationKit {
                 return Err(invalid(format!("'{gid}' clashes with a part id")));
             }
         }
-        let mut build = KitBuild { units: "mm", camera: Some(ViewCamera { yaw_deg: 45.0, pitch_deg: -10.0, zoom: 1.0 }), ..KitBuild::default() };
+        let mut build = KitBuild { units: "mm", camera: Some(ViewCamera { yaw_deg: 45.0, pitch_deg: -10.0, zoom: 1.0, target: None }), ..KitBuild::default() };
         build.parts.push(group_part(id, "Breathing and circulation", root, "The air passages, lungs, heart and blood vessels that carry oxygen into the blood and round the body.", (0.8, 0.5, 0.5)));
         for (gid, name, description) in groups {
             build.parts.push(group_part(gid, name, id, description, (0.8, 0.55, 0.5)));
@@ -556,6 +556,9 @@ impl CirculationKit {
                 at_s: 0.0,
                 stay: false,
                 key: Some("Air".to_owned()),
+                molecule: None,
+                min_gap: None,
+                fill: false,
             },
         };
         let paths = self.air_paths();

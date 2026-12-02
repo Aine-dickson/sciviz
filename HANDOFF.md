@@ -1,6 +1,6 @@
-﻿# SVF handoff
+# SVF handoff
 
-Last updated: 2026-11-29 (C7: the chest-wall fit and the part-path renderer after hand test 1; see the C7 paragraph). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
+Last updated: 2026-12-02 (C8 built on its branch; C7 merged). Keep this file short. History lives in `docs/archive/HANDOFF-history-to-2026-11-23.md`
 (everything up to this date) and `docs/MILESTONES.md`. Design contracts live in `docs/<feature>.md`.
 
 ## Objective
@@ -42,7 +42,7 @@ with about 75% confidence that SVF produces valuable output across several subje
   - The compiler now takes a file reader (`compile_str_with`), and the tract fixtures live in `fixtures/items/`.
   - A renderer crash was found and fixed on the way: a frame with no opaque triangles (all parts see-through, no particles)
     panicked in `encode_scene`.
-  - Work is on branch `c5-digestive-adaptation` (local, not pushed, no PR). The gut OBJs are unpacked to
+  - Merged (#86). The gut OBJs are unpacked to
     `datasets/bodyparts3d/gut-obj/` (local only).
 - **C6 is prepared:** `docs/authoring-guide.md` is the page the user writes an item from.
 - **Nothing is merged without the user's explicit OK.** Never force-push. For stacked PRs that are squash-merged: retarget
@@ -81,44 +81,19 @@ with about 75% confidence that SVF produces valuable output across several subje
 
 ## Exact next action
 
-- **Priority from 2026-11-28 (the user): breathing and circulation (C7), then the water and particle view.**
-  - **C7 step 2, the design, is written: `docs/circulation-adaptation.md`** (branch `c7-circulation-audit`, local, no
-    PR). Decisions D1 to D8, build steps B1 to B6. Key findings: a single similarity fit of the HRA lungs fails (up to
-    31 mm conflict), so each lung is fitted at the hilum and pushed out of its neighbours; `Tract`/`Flow` need a graph
-    model (`svf_core::circulation`, not `circuit`, which is the electrical kit). **B1, B2 and the blood-network part of B3 are done** (B3: `examples/circulation_lines.rs`; 22 links, 9 on a harmonic-field line and 13 on a join path
-    as in C5 D4, all inner points inside; report in `docs/evidence/c7-circulation/lines-report.txt`; the airway, the exchange links and the written fixture files are not done).
-    **B4 is done:** `svf_core::circulation` (the file and its three rules, 8 tests, rules checked by breaking them; library suite 508 passed). **The fixture writer is done (2026-11-29):** `examples/circulation_write.rs` writes `fixtures/items/circulation-bp3d.svfmesh` and `circulation.circulation.ron` (20 segments incl. the airway, 26 passages, 2 exchanges, 44 context bodies: rib cage, diaphragm, fitted HRA lungs; all checks pass, byte-identical rerun, `tests/circulation_fixture.rs` 6 tests, whole suite 611 passed; results in the design's last section). `CirculationFile` gained `context`. **B5, the kit, is built (2026-11-29):** `svf_core::kits::circulation` (`Circulation(id, file)`, `Flow(blood|air)` over links, `Breathe(In|Out)`; authored geometry = full inspiration, rest derived; tests/circulation_item.rs 9 tests, rules checked by breaking; results in the design's last section). C5 was merged (#86); C7 is PR #87 (B1 to the fixtures; B5 not yet pushed). **B6 is built (2026-11-29):** `fixtures/items/breathing-circulation.item.ron` (8 beats, 102.5 s, test added, 10 tests pass), screenshots in `docs/evidence/c7-circulation/`, a register row and the guide section. **Hand test 1 (2026-11-29) found the lungs poking out of the rib cage and playback at about 4 frames a second; both are fixed (Opus, 2026-11-29, commits 774ce90 onwards):** D2 amended (the fit keeps the lungs inside a chest cavity closed from the ribs, spine, diaphragm and a capped inlet; 0 lung points outside at rest, mid-breath and full; rest now shrinks each lung about its top, diaphragm 25 mm; design section "Chest wall (D2 amended)"), and a part-path renderer (authored mesh on the GPU once, one map per part per frame; 52.7 frames a second playing, 54.5 turning, was 3.2 and 6.3; 19 stills unchanged to within 2/255; section "Performance: the part path"). Stills do show particles; the item has few moments with any. `SVF_BENCH=play:<s>|orbit:<s>` times frames. **C7 merged 2026-11-30 (#87, 76df587).** Hand test 2: the user found it fine but the lungs too transparent; lung opacity raised 0.25 to 0.5 (branch c7-lung-opacity, user approved, chest-wall screenshots retaken). **Next: the water and particle view.** Earlier: B1 and B2 (B2: `examples/circulation_adapt.rs`, all checks pass, rerun byte-identical, report in
-    `docs/evidence/c7-circulation/fit-report.txt`; acceptance figures were amended after measuring, with reasons in the
-    design). **Open point for B5: the fit draws the lungs near full capacity
-    (6.4 L), see the design's B2 limits.** B1: no GLB reader was needed. `tools/dataset-audits/hra-lung/glb_to_obj.py` converts the HRA
-    file to OBJs that the existing `obj_import` reads (the user pointed this out). The risky step, B2, passed, so the HRA lungs are used and the fallback is not needed.
-  - The C7 step 1 audit is done: `docs/circulation-dataset-audit.md`.
-    - BodyParts3D is the backbone. Every join on both loops is within 2.5 mm, and the chamber cavities are closed.
-    - BodyParts3D has no lung surface, so the lung lobes come from HRA lung v1.4 (CC BY 4.0), fitted into the
-      BodyParts3D frame.
-    - `Tract`/`Flow` lack cycles, forks and exchange (section 5 of the audit).
-  - Next is the step 2 design, `docs/circulation-adaptation.md` (Opus). It starts by measuring the HRA-to-BodyParts3D
-    bronchus fit. The HRA GLB and its OBJs are in `datasets/hra/lung-male-v1.4/` (local only).
-- Point 0 below is done: the label fix is committed (`b78b66a`). The C5 PR is still not opened; the branch is not pushed.
-
-0. 2026-11-28: the user hand-tested the digestive item; the only complaint was label tips that looked to sit on
-   foreground organs. Fixed with dotted leaders over covering parts (`docs/labels.md` section 4, "Depth cue"); the user
-   rebuilt and confirmed the labels look right. The change is **uncommitted** on `c5-digestive-adaptation`
-   (`overlay.rs`, `structure_view.rs`, `main.rs`, `labels.md`). Next: commit it, then open the PR.
-1. **The user hand-tests the digestive item** (remaining points; labels are now done):
-   `target\release\svf-explorer.exe --structure fixtures\items\digestive.item.ron --timeline story`. Look at:
-   - the food through the small intestine, where the path turns up to 109°;
-   - the pace (60 mm/s for every organ), caption wording and the labels;
-   - whether the food is easy enough to see through the see-through organs (waste in the descending colon is faint at full
-     size);
-   - rotating and zooming (the rectum lies behind the ileum coils in a front view).
-2. **Then:** if it is fine, open a PR for `c5-digestive-adaptation` (it contains B1 to B6, the renderer fix, the docs and
-   the evidence); merge only with the user's OK. Changes the user asks for in the item are Sonnet work.
-3. **C6, the user:** write one item from `docs/authoring-guide.md` with no help, and note the cost (section 7 of the guide).
-   It can run at any time. The guide now covers the biology kit (`Tract`, `Flow`, the organ names); its example was
-   compiled to check it. An item file with a byte-order mark (PowerShell's `Set-Content -Encoding utf8` writes one) now
-   compiles; before, the error was an unhelpful "1:1: Expected opening `(`".
-4. Regenerating the fixtures needs `datasets/bodyparts3d/gut-obj/` (FJ2563 to FJ2628, unpacked from the zip).
+- **C8, a glass of water and a zoom into its molecules, is built (2026-12-02) on branch `c8-water-particle-view` (local, not
+  pushed, no PR).** Design and results: `docs/particle-view.md`. Item: `fixtures/items/water-molecules.item.ron`
+  (7 beats). New: camera target and geometric zoom, molecule particles, filled start with a minimum gap, `kits::matter`.
+  The box is a magnified inset (about 1.3 million times), stated in the label and file header.
+  - **The user hand-tests it:** `targetelease\svf-explorer.exe --structure fixtures\items\water-molecules.item.ron --timeline story`
+    (rebuild first; close any running Explorer, it locks the exe). Look at the pace of the zoom, whether the molecules read
+    clearly, and the captions.
+  - **Then:** push, open the PR, merge only with the user's OK. Changes the user asks for in the item are Sonnet work.
+- C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the
+  cost, guide section 7) can run at any time; the guide now covers the matter kit too.
+- Candidates after C8, for the user to choose: ice and steam in the same kit (states of matter), a second item per kit to
+  prove generality, or the SVF/Prismal integration (deferred).
+- Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified
 

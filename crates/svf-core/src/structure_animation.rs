@@ -19,7 +19,9 @@ use crate::spatial::WorldPoint3;
 use crate::structure::{Part, StructureError, StructureGeometry};
 use crate::structure_labels::{key_entry, label_parts, KeyEntry, LabelSide, PartLabel};
 use crate::structure_lesson::ViewCamera;
-use crate::structure_particles::{Flow, FlowSpec, ParticleGroup, ShapeDocument, Spread, SpreadSpec};
+use crate::structure_particles::{
+    Box3, Flow, FlowSpec, MoleculeDocument, MoleculeShape, ParticleGroup, ShapeDocument, Spread, SpreadSpec,
+};
 
 const EPS: f64 = 1e-9;
 
@@ -208,6 +210,15 @@ pub enum ActionDocument {
         /// Key text shown, with the particles' colour, while the particles are shown.
         #[serde(default)]
         key: Option<String>,
+        /// Draw each particle as a tumbling bent molecule (three spheres) instead of one sphere.
+        #[serde(default)]
+        molecule: Option<MoleculeDocument>,
+        /// No two particle centres closer than this.
+        #[serde(default)]
+        min_gap: Option<f64>,
+        /// Start spread through `inside` (which must then be a `Box`) instead of in the start ball.
+        #[serde(default)]
+        fill: bool,
     },
     /// Particles travelling along `path` at `speed` for `for_s` seconds, wrapping
     /// from the end to the start. Shown only while it runs.
@@ -240,6 +251,9 @@ pub enum ActionDocument {
         yaw_deg: f64,
         pitch_deg: f64,
         zoom: f64,
+        /// Where to look, in world coordinates. Needs the timeline's start camera to have one too.
+        #[serde(default)]
+        target: Option<[f64; 3]>,
         for_s: f64,
         #[serde(default)]
         at_s: f64,
@@ -430,6 +444,8 @@ struct Emitter {
     radius: f64,
     colour: [f64; 3],
     key: Option<String>,
+    /// Draw each particle as this molecule.
+    molecule: Option<MoleculeShape>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -443,6 +459,18 @@ enum EmitterKind {
 /// Exact at both ends (`p` 0 gives `a`, 1 gives `b`), so a finished change shows its target value.
 fn lerp(a: f64, b: f64, p: f64) -> f64 {
     a * (1.0 - p) + b * p
+}
+
+/// A zoom factor changes by the same ratio each second, so a long zoom feels even (a straight line from 1 to 40
+/// would spend nearly all of its approach at the start). Exact at both ends, like [`lerp`].
+fn geometric(a: f64, b: f64, p: f64) -> f64 {
+    if p <= 0.0 {
+        a
+    } else if p >= 1.0 {
+        b
+    } else {
+        a * (b / a).powf(p)
+    }
 }
 
 impl Timeline {
@@ -480,7 +508,11 @@ impl Timeline {
             camera = Some(ViewCamera {
                 yaw_deg: lerp(from.yaw_deg, to.yaw_deg, p),
                 pitch_deg: lerp(from.pitch_deg, to.pitch_deg, p),
-                zoom: lerp(from.zoom, to.zoom, p),
+                zoom: geometric(from.zoom, to.zoom, p),
+                target: match (from.target, to.target) {
+                    (Some(a), Some(b)) => Some([lerp(a[0], b[0], p), lerp(a[1], b[1], p), lerp(a[2], b[2], p)]),
+                    _ => None,
+                },
             });
         }
 
@@ -507,7 +539,8 @@ impl Timeline {
             if let Some(text) = &e.key {
                 particle_keys.push(KeyEntry { colour: e.colour, text: text.clone() });
             }
-            particles.push(ParticleGroup { id: e.id.clone(), positions, radius: e.radius, colour: e.colour });
+            let molecule = e.molecule.map(|m| MoleculeShape { time: local, ..m });
+            particles.push(ParticleGroup { id: e.id.clone(), positions, radius: e.radius, colour: e.colour, molecule });
         }
 
         // The latest event at or before `t` wins for each part or key id; order by when it was set.
@@ -1122,10 +1155,25 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                     }
                     ActionDocument::Spread {
                         id, count, from, radius, inside, step, seed, particle_radius, colour, for_s, at_s, stay, key,
+                        molecule, min_gap, fill,
                     } => {
                         let span = timing(*at_s, *for_s)?;
                         let colour = emitter_colour(&bad, &beat.id, id, &emitters, *particle_radius, *colour, *for_s)?;
                         let container = inside.container().map_err(|e| bad(format!("Spread '{id}': {e}")))?;
+                        let fill_box = if *fill {
+                            match inside {
+                                ShapeDocument::Box { min, max } => {
+                                    Some(Box3 { min: [min.0, min.1, min.2], max: [max.0, max.1, max.2] })
+                                }
+                                _ => return Err(bad(format!("Spread '{id}': `fill` needs `inside` to be a Box"))),
+                            }
+                        } else {
+                            None
+                        };
+                        let molecule = molecule
+                            .map(|m| m.shape(*seed))
+                            .transpose()
+                            .map_err(|e| bad(format!("Spread '{id}': molecule: {e}")))?;
                         let walk = Spread::new(
                             &SpreadSpec {
                                 count: *count,
@@ -1135,6 +1183,8 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                                 steps_per_second: SPREAD_STEPS_PER_SECOND,
                                 duration_s: *for_s,
                                 seed: *seed,
+                                min_gap: min_gap.unwrap_or(0.0),
+                                fill: fill_box,
                             },
                             container.as_ref(),
                         )
@@ -1148,6 +1198,7 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                             radius: *particle_radius,
                             colour,
                             key: particle_key(&bad, id, key.as_ref())?,
+                            molecule,
                         });
                         length = length.max(at_s + for_s);
                     }
@@ -1186,10 +1237,11 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                             radius: *particle_radius,
                             colour,
                             key: particle_key(&bad, id, key.as_ref())?,
+                            molecule: None,
                         });
                         length = length.max(at_s + for_s);
                     }
-                    ActionDocument::Camera { yaw_deg, pitch_deg, zoom, for_s, at_s, ease } => {
+                    ActionDocument::Camera { yaw_deg, pitch_deg, zoom, target, for_s, at_s, ease } => {
                         let mut span = timing(*at_s, *for_s)?;
                         span.ease = *ease;
                         if d.camera.is_none() {
@@ -1203,7 +1255,26 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                                 beat.id
                             )));
                         }
-                        cameras.push((span, ViewCamera { yaw_deg: *yaw_deg, pitch_deg: *pitch_deg, zoom: *zoom }));
+                        if let Some(t) = target {
+                            if !t.iter().all(|v| v.is_finite()) {
+                                return Err(bad(format!("beat '{}': a camera target must be finite", beat.id)));
+                            }
+                            if d.camera.is_some_and(|c| c.target.is_none()) {
+                                return Err(bad(
+                                    "a Camera action with a target needs the timeline's start camera to have a target too"
+                                        .to_owned(),
+                                ));
+                            }
+                        } else if d.camera.is_some_and(|c| c.target.is_some()) {
+                            return Err(bad(format!(
+                                "beat '{}': the start camera has a target, so every Camera action needs one",
+                                beat.id
+                            )));
+                        }
+                        cameras.push((
+                            span,
+                            ViewCamera { yaw_deg: *yaw_deg, pitch_deg: *pitch_deg, zoom: *zoom, target: *target },
+                        ));
                         length = length.max(at_s + for_s);
                     }
                 }
@@ -1946,12 +2017,65 @@ mod tests {
         let t = timeline("Camera(yaw_deg: 90.0, pitch_deg: 20.0, zoom: 3.0, for_s: 2.0)");
         let at = |s: f64| t.pose_at(s).camera.unwrap();
         assert_eq!((at(0.0).yaw_deg, at(0.0).zoom), (10.0, 1.0));
-        assert_eq!((at(1.0).yaw_deg, at(1.0).zoom), (50.0, 2.0));
+        // Zoom changes by the same ratio each second (1 to 3 passes through the square root of 3), angles in a line.
+        assert_eq!(at(1.0).yaw_deg, 50.0);
+        assert!((at(1.0).zoom - 3.0_f64.sqrt()).abs() < 1e-12);
         assert_eq!((at(2.0).yaw_deg, at(2.0).zoom), (90.0, 3.0));
+        assert_eq!(at(1.0).target, None);
         // Without a start camera, a Camera action is refused.
         let no_start = ", timelines: [Timeline(id: \"t\", name: \"T\", scenes: [Scene(id: \"s\", beats: \
              [Beat(id: \"b\", actions: [Camera(yaw_deg: 1.0, pitch_deg: 1.0, zoom: 1.0, for_s: 1.0)])])])]";
         assert!(matches!(structure(no_start).unwrap_err(), StructureError::InvalidTimeline { .. }));
+    }
+
+    #[test]
+    fn a_spread_can_be_a_filled_box_of_molecules_with_a_gap() {
+        let spread = |inside: &str, extra: &str| {
+            format!(
+                "Spread(id: \"w\", count: 27, from: (1.0, 1.0, 1.0), radius: 0.5, inside: {inside}, step: 0.05, seed: 3,                  particle_radius: 0.2, colour: (1.0, 0.0, 0.0), for_s: 4.0{extra})"
+            )
+        };
+        let boxed = "Box(min: (0.0, 0.0, 0.0), max: (2.0, 2.0, 2.0))";
+        let molecule = ", molecule: Some((bond_length: 0.3, angle_deg: 104.5, end_radius: 0.12, end_colour: (1.0, 1.0, 1.0)))";
+        let t = timeline(&spread(boxed, &format!("{molecule}, min_gap: Some(0.3), fill: true")));
+        let group = &t.pose_at(2.0).particles[0];
+        assert_eq!(group.positions.len(), 27);
+        let m = group.molecule.expect("drawn as molecules");
+        assert_eq!((m.time, m.spin_seed, m.bond_length), (2.0, 3, 0.3));
+        // Later in the beat, the same molecules are turned further; the walk itself moved too.
+        assert_ne!(t.pose_at(2.0).particles[0].molecule.unwrap().time, t.pose_at(3.0).particles[0].molecule.unwrap().time);
+        // A plain spread is unchanged: no molecule.
+        assert!(timeline(&spread(boxed, "")).pose_at(1.0).particles[0].molecule.is_none());
+        // Refused: fill without a Box, a gap too big for the box, a flat molecule, bad end colour.
+        assert!(invalid(&spread("Ball(centre: (1.0, 1.0, 1.0), radius: 1.0)", ", fill: true")).contains("Box"));
+        assert!(invalid(&spread(boxed, ", min_gap: Some(2.0), fill: true")).contains("fit"));
+        assert!(invalid(&spread(boxed, &molecule.replace("104.5", "180.0"))).contains("molecule"));
+        assert!(invalid(&spread(boxed, &molecule.replace("(1.0, 1.0, 1.0)", "(2.0, 1.0, 1.0)"))).contains("molecule"));
+    }
+
+    #[test]
+    fn a_camera_target_moves_in_a_line_and_must_be_given_on_both_sides() {
+        let with = |start: &str, action: &str| {
+            structure(&format!(
+                ", timelines: [Timeline(id: \"t\", name: \"T\", camera: Some((yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0{start})),                  scenes: [Scene(id: \"s\", beats: [Beat(id: \"b\", actions: [{action}])])])]"
+            ))
+        };
+        let go = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 16.0, target: Some((10.0, 0.0, -4.0)), for_s: 2.0)";
+        let t = with(", target: Some((0.0, 0.0, 0.0))", go).unwrap().timelines()[0].clone();
+        let at = |s: f64| t.pose_at(s).camera.unwrap();
+        assert_eq!(at(0.0).target, Some([0.0, 0.0, 0.0]));
+        assert_eq!(at(1.0).target, Some([5.0, 0.0, -2.0]));
+        assert_eq!(at(2.0).target, Some([10.0, 0.0, -4.0]));
+        assert!((at(1.0).zoom - 4.0).abs() < 1e-12);
+        // A target on one side only is refused, either way round.
+        assert!(matches!(with("", go).unwrap_err(), StructureError::InvalidTimeline { .. }));
+        let plain = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 2.0, for_s: 1.0)";
+        assert!(matches!(
+            with(", target: Some((0.0, 0.0, 0.0))", plain).unwrap_err(),
+            StructureError::InvalidTimeline { .. }
+        ));
+        let bad = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 2.0, target: Some((inf, 0.0, 0.0)), for_s: 1.0)";
+        assert!(with(", target: Some((0.0, 0.0, 0.0))", bad).is_err());
     }
 
     #[test]

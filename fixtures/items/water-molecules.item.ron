@@ -1,0 +1,41 @@
+// A glass of water, and what it is made of, written as an item document (docs/item-document.md, docs/particle-view.md).
+// The matter kit builds the glass and a small zoom box in the water, flies the camera into the box and shows the
+// molecules in it. The box stands for 1.5 nm of real water, drawn 2 mm across, so the molecules are drawn about 1.3
+// million times larger than they are. The kit says so in the label and in the file header.
+Item(
+    id: "water-molecules",
+    title: "A glass of water is made of molecules",
+    subject: Chemistry,
+    idea: "Water looks smooth, but it is made of tiny molecules that keep moving.",
+    reference: "To be confirmed by the author: textbook account of the particle model of matter, and of water as H2O molecules (O-H bond 0.96 angstrom, H-O-H angle 104.5 degrees) packed together in the liquid at about 33 molecules per cubic nanometre.",
+    objects: [
+        Glass(id: "glass"),
+    ],
+    story: [
+        Beat(id: Some("glass"),
+             say: "Here is a glass of water. Looking at it, the water seems smooth and the same all the way through. Is it really? Let us look at a tiny piece of it.",
+             label: ["glass.wall", "glass.water"]),
+        Beat(id: Some("zoom-in"),
+             say: "We zoom into a tiny piece of the water, marked by the small box. In real life the box would be only 1.5 nanometres across, which is 1.5 billionths of a metre: far too small to see.",
+             unlabel: ["glass.wall", "glass.water"],
+             point_at: ["glass.zoom-box"],
+             do: [ZoomIn("glass")]),
+        Beat(id: Some("molecules"),
+             say: "The water is not smooth after all. It is made of tiny particles called molecules, packed close together. They are drawn here about 1.3 million times larger than they really are.",
+             label: ["glass.zoom-box"],
+             hold_s: Some(8.0)),
+        Beat(id: Some("one-molecule"),
+             say: "Every molecule is the same: one oxygen atom joined to two hydrogen atoms. This is H₂O. The key shows which atom is which. The three atoms make a bent shape, with an angle of about 104.5 degrees.",
+             unlabel: ["glass.zoom-box"],
+             hold_s: Some(10.0)),
+        Beat(id: Some("moving"),
+             say: "The molecules never keep still. They tumble and slide past each other, but they stay close together, because this is a liquid.",
+             hold_s: Some(10.0)),
+        Beat(id: Some("zoom-out"),
+             say: "Now zoom out again. The whole glass holds more molecules than anyone could count, all moving like this.",
+             do: [ZoomOut("glass")]),
+        Beat(id: Some("end"),
+             say: "A glass of water looks smooth, but it is made of molecules that are always moving.",
+             label: ["glass.water"]),
+    ],
+)

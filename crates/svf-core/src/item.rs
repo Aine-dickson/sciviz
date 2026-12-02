@@ -10,6 +10,7 @@ use crate::kits::biology::{BiologyKit, BiologyObject};
 use crate::kits::chemistry::{ChemistryKit, ChemistryObject, CrystalKind};
 use crate::kits::circuit::{CellKind, CircuitKit, CircuitObject, CircuitVerb, LampKind, SwitchState};
 use crate::kits::circulation::{CirculationKit, CirculationObject};
+use crate::kits::matter::{MatterKit, MatterObject};
 use crate::structure::{PartDocument, Structure, StructureDocument, StructureError};
 use crate::structure_animation::{ActionDocument, BeatDocument, Ease, SceneDocument, TimelineDocument};
 use crate::structure_labels::LabelSide;
@@ -93,6 +94,8 @@ pub enum Object {
     Tract { id: String, file: String },
     /// Biology kit: the heart, vessels, airway, lungs and rib cage of a circulation file next to the item.
     Circulation { id: String, file: String },
+    /// Matter kit: a glass of water with a zoom box in it, to zoom into the molecules.
+    Glass { id: String },
 }
 
 fn default_edge() -> usize {
@@ -145,6 +148,10 @@ pub enum Verb {
     Flow { food: String, along: Vec<String> },
     /// Biology kit (circulation): one breath, in or out: air in the airway, the lungs, the ribs and the diaphragm move.
     Breathe(Breath),
+    /// Matter kit: the camera flies into the glass's zoom box; the molecules appear.
+    ZoomIn(String),
+    /// Matter kit: the camera flies back out to the whole glass.
+    ZoomOut(String),
 }
 
 /// Which way a breath goes.
@@ -200,6 +207,18 @@ impl Kit for CirculationKit {
     }
     fn consequences(&self, end: f64) -> Result<Vec<Timed>, ItemError> {
         CirculationKit::consequences(self, end)
+    }
+}
+
+impl Kit for MatterKit {
+    fn verb_seconds(&self, verb: &Verb) -> f64 {
+        MatterKit::verb_seconds(self, verb)
+    }
+    fn apply(&mut self, verb: &Verb, at: f64) -> Result<Vec<Timed>, ItemError> {
+        MatterKit::apply(self, verb, at)
+    }
+    fn consequences(&self, end: f64) -> Result<Vec<Timed>, ItemError> {
+        MatterKit::consequences(self, end)
     }
 }
 
@@ -476,6 +495,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
     let mut chemistry_objects = Vec::new();
     let mut biology_objects = Vec::new();
     let mut circulation_objects = Vec::new();
+    let mut matter_objects = Vec::new();
     for object in &item.objects {
         match object {
             Object::Cell { id, kind } => circuit_objects.push(CircuitObject::Cell { id: id.clone(), kind: *kind }),
@@ -490,36 +510,47 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
             }
             Object::Tract { id, file } => biology_objects.push(BiologyObject::Tract { id: id.clone(), file: file.clone() }),
             Object::Circulation { id, file } => circulation_objects.push(CirculationObject { id: id.clone(), file: file.clone() }),
+            Object::Glass { id } => matter_objects.push(MatterObject { id: id.clone() }),
         }
     }
     for id in item.objects.iter().filter_map(|o| match o {
-        Object::Reaction { id, .. } | Object::Crystal { id, .. } => Some(id),
+        Object::Reaction { id, .. } | Object::Crystal { id, .. } | Object::Glass { id } => Some(id),
         _ => None,
     }) {
         if !is_valid_id(id) || *id == item.id {
             return Err(invalid(format!("the object id '{id}' must be lowercase letters, digits and hyphens, and not the item's id")));
         }
     }
-    let used = [!circuit_objects.is_empty(), !chemistry_objects.is_empty(), !biology_objects.is_empty(), !circulation_objects.is_empty()];
+    let used = [
+        !circuit_objects.is_empty(),
+        !chemistry_objects.is_empty(),
+        !biology_objects.is_empty(),
+        !circulation_objects.is_empty(),
+        !matter_objects.is_empty(),
+    ];
     let (mut kit, build): (Box<dyn Kit>, KitBuild) = match used {
-        [true, false, false, false] => {
+        [true, false, false, false, false] => {
             let (k, b) = CircuitKit::build(&circuit_objects, &item.id)?;
             (Box::new(k), b)
         }
-        [false, true, false, false] => {
+        [false, true, false, false, false] => {
             let (k, b) = ChemistryKit::build(&chemistry_objects, &item.id)?;
             (Box::new(k), b)
         }
-        [false, false, true, false] => {
+        [false, false, true, false, false] => {
             let (k, b) = BiologyKit::build(&biology_objects, &item.id, files)?;
             (Box::new(k), b)
         }
-        [false, false, false, true] => {
+        [false, false, false, true, false] => {
             let (k, b) = CirculationKit::build(&circulation_objects, &item.id, files)?;
             (Box::new(k), b)
         }
-        [false, false, false, false] => return Err(invalid("an item needs at least one object".to_owned())),
-        _ => return Err(invalid("an item uses one kit: circuit, chemistry and biology objects cannot be mixed".to_owned())),
+        [false, false, false, false, true] => {
+            let (k, b) = MatterKit::build(&matter_objects, &item.id)?;
+            (Box::new(k), b)
+        }
+        [false, false, false, false, false] => return Err(invalid("an item needs at least one object".to_owned())),
+        _ => return Err(invalid("an item uses one kit: circuit, chemistry, biology and matter objects cannot be mixed".to_owned())),
     };
 
     let mut parts = vec![PartDocument {
@@ -553,7 +584,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
     for label in &item.labels {
         actions.push(timed(0.0, label_action(names.label(label)?)));
     }
-    let camera = item.camera.or(build.camera).unwrap_or(ViewCamera { yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0 });
+    let camera = item.camera.or(build.camera).unwrap_or(ViewCamera { yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0, target: None });
     for (n, beat) in item.story.iter().enumerate() {
         if beat.say.trim().is_empty() {
             return Err(invalid(format!("beat {} has nothing to say", n + 1)));
@@ -598,6 +629,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
                     yaw_deg: c.yaw_deg,
                     pitch_deg: c.pitch_deg,
                     zoom: c.zoom,
+                    target: c.target,
                     for_s: CAMERA_MOVE_S,
                     at_s: 0.0,
                     ease: Ease::Smooth,
@@ -664,7 +696,7 @@ impl Verb {
     #[must_use]
     pub fn object(&self) -> &str {
         match self {
-            Self::Close(id) | Self::Open(id) | Self::React(id) | Self::OpenUp(id) => id,
+            Self::Close(id) | Self::Open(id) | Self::React(id) | Self::OpenUp(id) | Self::ZoomIn(id) | Self::ZoomOut(id) => id,
             Self::Dissolve { crystal, .. } => crystal,
             Self::Flow { food, .. } => food,
             Self::Breathe(_) => "breath",
