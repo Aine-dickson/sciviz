@@ -86,10 +86,15 @@ with about 75% confidence that SVF produces valuable output across several subje
   `docs/embedding.md`. Done: SVF on **wgpu 29** (Rux's version); renderer draws to a window or a host-owned texture, winit
   optional; new crate `svf-player` (scene, camera, frame glue, moved out of the Explorer); headless example identical to the
   windowed frame; `apps/web-demo` runs in a browser on WebGPU at 59 frames a second; Android compile-checked.
-  **Not done:** pointer input in the player (orbit, zoom, pan, pick are still in `apps/explorer/src/main.rs`), the item
-  bundle (B3), WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
-  **Next action:** move pointer input into `svf-player` (Opus design of the API), then the bundle, then ask the user about
-  WebGL2 versus WebGPU-only.
+  Pointer input (mouse and touch) is now in `svf-player::pointer`, used by the Explorer and `apps/web-demo`; verified with real
+  input in the Explorer window and in a browser (`docs/embedding.md`, "Pointer input"). Touch in the Explorer window is
+  compile-checked only.
+  **Not done:** the item bundle (B3), WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
+  **Next action:** the item bundle (B3).
+- **Decision (2026-12-02): WebGL2 is a planned future feature, not scheduled.** Initial clients are expected to be on mid-range
+  or better devices, so the web target is WebGPU-only for now. Revisit if learners turn out to be on older phones or school
+  hardware. Cost: a second part-drawing path without storage buffers (`docs/embedding.md`). Deadline pressure: no further
+  optimising for now.
 - **C8** (glass of water, `kits::matter`) is PR #89, open; the user said "not bad" after a live look and has not said merge.
 - Mava is built in **Ruxlang** (the user's UI language, `Mobile/UI research`). The brief for the Mava session is `docs/svf-for-mava.md`.
 - C7 and C5 are merged (#86, #87, #88). C6 (the user writes one item from `docs/authoring-guide.md` unaided and notes the

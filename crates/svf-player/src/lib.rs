@@ -10,4 +10,5 @@
 pub mod camera_setup;
 pub mod fit;
 pub mod frame;
+pub mod pointer;
 pub mod structure_view;

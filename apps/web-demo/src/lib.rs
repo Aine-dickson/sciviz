@@ -10,13 +10,14 @@ use std::{cell::RefCell, rc::Rc, sync::Arc};
 use svf_player::{
     camera_setup::CameraSetup,
     frame::{refresh_overlay, structure_renderer, upload_structure},
+    pointer::{PointerButton, PointerController, PointerOutcome},
     structure_view::{StructureScene, ViewOptions},
 };
 use svf_render::{overlay::TextKit, SceneRenderer};
 use wasm_bindgen::{prelude::*, JsCast};
 use winit::{
     application::ApplicationHandler,
-    event::WindowEvent,
+    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     platform::web::{EventLoopExtWebSys, WindowAttributesExtWebSys},
     window::{Window, WindowId},
@@ -28,6 +29,7 @@ struct Shared {
     scene: StructureScene,
     renderer: Option<SceneRenderer>,
     kit: TextKit,
+    pointer: PointerController,
     playing: bool,
     last_ms: Option<f64>,
     frames: u32,
@@ -54,6 +56,33 @@ fn query(name: &str) -> Option<String> {
         let (k, v) = pair.split_once('=')?;
         (k == name).then(|| v.to_owned())
     })
+}
+
+/// Apply what a pointer gesture produced: a new camera goes to the renderer, a click picks a part and publishes its
+/// title as `window.svf_picked` (empty when nothing is under the pointer).
+fn apply(s: &mut Shared, window: &Window, outcome: Option<PointerOutcome>) {
+    let Some(renderer) = s.renderer.as_mut() else { return };
+    match outcome {
+        Some(PointerOutcome::Camera(camera)) => {
+            if renderer.set_camera(camera).is_ok() {
+                s.scene.camera = camera;
+                let eye = camera.look_at().position().to_vector();
+                publish("svf_eye", &JsValue::from_str(&format!("{:.4},{:.4},{:.4}", eye.x, eye.y, eye.z)));
+                window.request_redraw();
+            }
+        }
+        Some(PointerOutcome::Click([x, y])) => {
+            let size = window.inner_size();
+            let title = renderer
+                .camera()
+                .ray_from_viewport(x, y, size.width, size.height)
+                .ok()
+                .and_then(|ray| s.scene.pick(&ray))
+                .map_or_else(String::new, |part| s.scene.part_title(part));
+            publish("svf_picked", &JsValue::from_str(&title));
+        }
+        _ => {}
+    }
 }
 
 impl ApplicationHandler for App {
@@ -98,6 +127,53 @@ impl ApplicationHandler for App {
                 if let Some(r) = s.renderer.as_mut() {
                     let _ = r.resize(size);
                 }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let camera = s.renderer.as_ref().map(|r| *r.camera());
+                if let Some(camera) = camera {
+                    let outcome = s.pointer.move_to([position.x, position.y], &camera, window.inner_size().height);
+                    apply(s, &window, outcome.ok());
+                }
+            }
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    _ => PointerButton::Other,
+                };
+                if state == ElementState::Pressed {
+                    s.pointer.press(button);
+                } else {
+                    let outcome = s.pointer.release(button);
+                    apply(s, &window, Some(outcome));
+                }
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let notches = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => f64::from(y),
+                    MouseScrollDelta::PixelDelta(p) => p.y / 100.0,
+                };
+                let camera = s.renderer.as_ref().map(|r| *r.camera());
+                if let Some(camera) = camera {
+                    let outcome = s.pointer.wheel(notches, &camera);
+                    apply(s, &window, outcome.ok());
+                }
+            }
+            WindowEvent::Touch(touch) => {
+                let at = [touch.location.x, touch.location.y];
+                let camera = s.renderer.as_ref().map(|r| *r.camera());
+                let outcome = match touch.phase {
+                    TouchPhase::Started => {
+                        s.pointer.touch_start(touch.id, at);
+                        None
+                    }
+                    TouchPhase::Moved => camera
+                        .and_then(|c| s.pointer.touch_move(touch.id, at, &c, window.inner_size().height).ok()),
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        Some(s.pointer.touch_end(touch.id, touch.phase == TouchPhase::Cancelled))
+                    }
+                };
+                apply(s, &window, outcome);
             }
             WindowEvent::RedrawRequested => {
                 let Some(renderer) = s.renderer.as_mut() else { return };
@@ -150,6 +226,7 @@ pub fn start() {
         scene,
         renderer: None,
         kit: TextKit::new(),
+        pointer: PointerController::new(),
         playing: query("play").is_some(),
         last_ms: None,
         frames: 0,

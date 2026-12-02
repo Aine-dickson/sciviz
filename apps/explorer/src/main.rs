@@ -4,6 +4,7 @@ mod screenshot;
 mod vtk_loading;
 mod vsepr_demo;
 
+use svf_player::pointer::{PointerButton, PointerController, PointerOutcome};
 use svf_player::structure_view;
 use vtk_loading::ImportedScene;
 
@@ -35,7 +36,7 @@ use svf_render::SceneRenderer;
 use winit::{
     application::ApplicationHandler,
     dpi::PhysicalSize,
-    event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
+    event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop},
     keyboard::{KeyCode, PhysicalKey},
     window::{Window, WindowId},
@@ -213,12 +214,8 @@ struct Explorer {
     structure_scene: Option<structure_view::StructureScene>,
     /// Part index of the last click that hit a part (target of `I`).
     selected_part: Option<usize>,
-    navigation_config: Option<CameraNavigationConfig>,
-    cursor_position: Option<[f64; 2]>,
-    active_drag: Option<MouseButton>,
-    drag_origin: Option<[f64; 2]>,
-    last_drag_position: Option<[f64; 2]>,
-    drag_moved: bool,
+    /// Drag, wheel and click gestures (host-neutral, in `svf-player`).
+    pointer: PointerController,
     /// Render one frame to this PNG and exit (stage 5b).
     screenshot_path: Option<std::path::PathBuf>,
     /// Process exit code to use after the event loop ends.
@@ -257,12 +254,7 @@ impl Explorer {
             imported_scene: None,
             structure_scene: None,
             selected_part: None,
-            navigation_config: None,
-            cursor_position: None,
-            active_drag: None,
-            drag_origin: None,
-            last_drag_position: None,
-            drag_moved: false,
+            pointer: PointerController::new(),
             screenshot_path: None,
             exit_code: 0,
             last_tick: None,
@@ -307,7 +299,7 @@ impl Explorer {
             self.window.as_ref(),
             self.renderer.as_ref(),
             self.surface.as_ref(),
-            self.cursor_position,
+            self.pointer.cursor(),
         ) else {
             if log_details {
                 eprintln!("Surface inspection click received, but no cursor position is available");
@@ -389,7 +381,7 @@ impl Explorer {
             self.window.as_ref(),
             self.renderer.as_ref(),
             self.structure_scene.as_ref(),
-            self.cursor_position,
+            self.pointer.cursor(),
         ) else {
             return;
         };
@@ -610,7 +602,7 @@ impl Explorer {
             self.window.as_ref(),
             self.renderer.as_ref(),
             self.imported_scene.as_ref(),
-            self.cursor_position,
+            self.pointer.cursor(),
         ) else {
             if log_details {
                 eprintln!("Imported-surface inspection unavailable: cursor, window, renderer, or dataset is missing");
@@ -692,28 +684,29 @@ impl Explorer {
         }
     }
 
-    fn navigate_camera(
-        &mut self,
-        button: Option<MouseButton>,
-        delta_x: f64,
-        delta_y: f64,
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let Some(renderer) = self.renderer.as_mut() else {
-            return Ok(());
-        };
-        let camera = *renderer.camera();
-        let config = self.navigation_config.unwrap_or_default();
-        let updated = match button {
-            Some(MouseButton::Left) => {
-                camera_navigation::orbit(&camera, delta_x, delta_y, config)?
+    /// Apply the outcome of a pointer gesture: a new camera goes to the renderer and the window redraws.
+    fn apply_pointer(&mut self, outcome: PointerOutcome) {
+        match outcome {
+            PointerOutcome::Camera(camera) => {
+                let Some(renderer) = self.renderer.as_mut() else { return };
+                if let Err(error) = renderer.set_camera(camera) {
+                    eprintln!("Camera navigation failed: {error}");
+                    return;
+                }
+                if let Some(window) = self.window.as_ref() {
+                    window.request_redraw();
+                }
             }
-            Some(MouseButton::Middle) => {
-                let height = self.window.as_ref().map_or(0, |window| window.inner_size().height);
-                camera_navigation::pan(&camera, delta_x, delta_y, height)?
-            }
-            None => camera_navigation::zoom(&camera, delta_y, config)?,
-            _ => return Ok(()),
-        };
+            PointerOutcome::Hover(_) => self.inspect_cursor_position(false),
+            PointerOutcome::Click(_) => self.inspect_cursor_position(true),
+            PointerOutcome::None => {}
+        }
+    }
+
+    /// Orbit the camera by a pixel delta (the orbit benchmark).
+    fn orbit_by(&mut self, delta_x: f64, delta_y: f64) -> Result<(), Box<dyn std::error::Error>> {
+        let Some(renderer) = self.renderer.as_mut() else { return Ok(()) };
+        let updated = camera_navigation::orbit(renderer.camera(), delta_x, delta_y, CameraNavigationConfig::default())?;
         renderer.set_camera(updated)?;
         if let Some(window) = self.window.as_ref() {
             window.request_redraw();
@@ -905,7 +898,7 @@ impl ApplicationHandler for Explorer {
 
         match renderer_result {
             Ok(renderer) => {
-                self.navigation_config = CameraNavigationConfig::for_camera(renderer.camera()).ok();
+                self.pointer.fit_limits_to(renderer.camera());
                 self.renderer = Some(renderer);
                 self.window = Some(window.clone());
                 if let Some(path) = self.screenshot_path.clone() {
@@ -973,47 +966,31 @@ impl ApplicationHandler for Explorer {
             }
 
             WindowEvent::CursorMoved { position, .. } => {
-                let next = [position.x, position.y];
-                self.cursor_position = Some(next);
-                if let Some(button) = self.active_drag {
-                    if let Some(previous) = self.drag_origin {
-                        let total_x = next[0] - previous[0];
-                        let total_y = next[1] - previous[1];
-                        if total_x.hypot(total_y) > 3.0 {
-                            self.drag_moved = true;
-                        }
-                    }
-                    let previous = self.last_drag_position.replace(next).unwrap_or(next);
-                    let delta_x = next[0] - previous[0];
-                    let delta_y = next[1] - previous[1];
-                    if let Err(error) = self.navigate_camera(Some(button), delta_x, delta_y) {
-                        eprintln!("Camera navigation failed: {error}");
-                    }
-                } else {
-                    self.inspect_cursor_position(false);
+                let (Some(renderer), Some(window)) = (self.renderer.as_ref(), self.window.as_ref()) else {
+                    return;
+                };
+                let camera = *renderer.camera();
+                let height = window.inner_size().height;
+                match self.pointer.move_to([position.x, position.y], &camera, height) {
+                    Ok(outcome) => self.apply_pointer(outcome),
+                    Err(error) => eprintln!("Camera navigation failed: {error}"),
                 }
             }
 
-            WindowEvent::MouseInput { state, button, .. } => match state {
-                ElementState::Pressed => {
-                    self.active_drag = Some(button);
-                    self.drag_origin = self.cursor_position;
-                    self.last_drag_position = self.cursor_position;
-                    self.drag_moved = false;
-                }
-                ElementState::Released => {
-                    let was_click = self.active_drag == Some(MouseButton::Left)
-                        && button == MouseButton::Left
-                        && !self.drag_moved;
-                    self.active_drag = None;
-                    self.drag_origin = None;
-                    self.last_drag_position = None;
-                    self.drag_moved = false;
-                    if was_click {
-                        self.inspect_cursor_position(true);
+            WindowEvent::MouseInput { state, button, .. } => {
+                let button = match button {
+                    MouseButton::Left => PointerButton::Primary,
+                    MouseButton::Middle => PointerButton::Middle,
+                    _ => PointerButton::Other,
+                };
+                match state {
+                    ElementState::Pressed => self.pointer.press(button),
+                    ElementState::Released => {
+                        let outcome = self.pointer.release(button);
+                        self.apply_pointer(outcome);
                     }
                 }
-            },
+            }
 
             WindowEvent::MouseWheel { delta, .. } => {
                 // Normalize both winit wheel units to notches. A typical
@@ -1022,8 +999,32 @@ impl ApplicationHandler for Explorer {
                     MouseScrollDelta::LineDelta(_, y) => f64::from(y),
                     MouseScrollDelta::PixelDelta(position) => position.y / 100.0,
                 };
-                if let Err(error) = self.navigate_camera(None, 0.0, scroll) {
-                    eprintln!("Camera zoom failed: {error}");
+                let Some(renderer) = self.renderer.as_ref() else { return };
+                match self.pointer.wheel(scroll, renderer.camera()) {
+                    Ok(outcome) => self.apply_pointer(outcome),
+                    Err(error) => eprintln!("Camera zoom failed: {error}"),
+                }
+            }
+
+            WindowEvent::Touch(touch) => {
+                let at = [touch.location.x, touch.location.y];
+                match touch.phase {
+                    TouchPhase::Started => self.pointer.touch_start(touch.id, at),
+                    TouchPhase::Moved => {
+                        let (Some(renderer), Some(window)) = (self.renderer.as_ref(), self.window.as_ref()) else {
+                            return;
+                        };
+                        let camera = *renderer.camera();
+                        let height = window.inner_size().height;
+                        match self.pointer.touch_move(touch.id, at, &camera, height) {
+                            Ok(outcome) => self.apply_pointer(outcome),
+                            Err(error) => eprintln!("Camera navigation failed: {error}"),
+                        }
+                    }
+                    TouchPhase::Ended | TouchPhase::Cancelled => {
+                        let outcome = self.pointer.touch_end(touch.id, touch.phase == TouchPhase::Cancelled);
+                        self.apply_pointer(outcome);
+                    }
                 }
             }
 
@@ -1085,7 +1086,7 @@ impl ApplicationHandler for Explorer {
                             self.timeline_command(TimelineCommand::TogglePlay);
                         }
                     } else if bench.orbit {
-                        if let Err(error) = self.navigate_camera(Some(MouseButton::Left), 4.0, 0.0) {
+                        if let Err(error) = self.orbit_by(4.0, 0.0) {
                             eprintln!("Camera navigation failed: {error}");
                         }
                     }

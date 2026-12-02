@@ -39,11 +39,27 @@ Screenshots: `docs/evidence/c9-portable/`. Run the browser proof with `apps/web-
 
 ## Not built yet
 
-- **Pointer input in the player.** Orbit, zoom, pan and pick live in the Explorer's `main.rs`, not in `svf-player`. A host
-  other than the Explorer must either reimplement them or wait for them to move (next step).
 - **An item bundle** (one file with the item and its meshes). Today an item is a text file plus loose mesh files, read through
   a reader function; the web demo embeds its one item in the module.
-- **WebGL2 support** (needs the per-part table moved off storage buffers).
+- **WebGL2 support** (needs the per-part table moved off storage buffers). **Planned future feature, not scheduled**
+  (decided 2026-12-02): initial clients are expected to be on mid-range or better devices, so the web target is WebGPU-only
+  for now. Revisit if learners turn out to be on older phones, older iOS or locked-down school machines.
 - **The Rux element** that owns a `Player`, gives it Rux's device, registers the texture as Rux does for video and forwards
   pointer events and time. That belongs in Rux; this document is the contract it needs.
 - **Running on a real Android device**: cheapest through Rux's own `rux build --target android` once the element exists.
+
+## Pointer input (built 2026-12-02)
+
+`svf_player::pointer::PointerController` is the one gesture path for every host: `press`, `move_to`, `release`, `wheel` for a
+mouse, `touch_start`, `touch_move`, `touch_end` for fingers. Each returns a `PointerOutcome`: a new camera, a hover, a click
+or nothing. One finger orbits and a still tap is a click; two fingers pinch to zoom and drag together to pan; the left button
+orbits, the middle button pans, the wheel zooms. A host applies the camera and calls `StructureScene::pick` on a click.
+
+Verified with real input, not only unit tests (10 controller tests, 766 workspace tests, 0 failures):
+- **Explorer window** (Windows, synthesised mouse events): orbit, wheel zoom in and back out (returns to the identical frame),
+  middle-drag pan, hover and click naming the part (`Glass bulb`, `Positive end of the cell`, `no part under cursor`).
+  Screenshots: `docs/evidence/c9-portable/explorer-input-*.png`.
+- **Browser** (`apps/web-demo/drive_input.py`, headless Chromium, WebGPU): left-drag orbit, wheel, click and drag-is-not-click,
+  middle-drag pan, one-finger orbit, two-finger pinch, tap pick: 8 of 8 pass. Screenshots: `web-input-*.png`.
+- **Not verified live:** touch in the Explorer window. The `WindowEvent::Touch` wiring compiles and uses the same controller
+  calls the browser run exercises, but Windows rejected my touch-injection attempt (error 87), so no real finger event reached it.
