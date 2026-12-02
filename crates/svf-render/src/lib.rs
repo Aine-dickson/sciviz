@@ -20,6 +20,7 @@ use svf_core::{
     vector_glyphs::VectorGlyphSet3,
 };
 use wgpu::{CurrentSurfaceTexture, Surface, SurfaceConfiguration, util::DeviceExt};
+#[cfg(feature = "winit")]
 use winit::{dpi::PhysicalSize, window::Window};
 
 const GRID_EXTENT: i32 = 10;
@@ -198,11 +199,158 @@ impl CameraUniform {
     }
 }
 
-/// Owns the native surface and renders indexed scientific meshes with reference axes/grid.
+/// Where a renderer draws.
+///
+/// A window (the Explorer), or a texture the renderer owns on a device and queue the **host** supplies (another program
+/// that already has wgpu, such as Rux, which then shows the texture itself). Both give the same picture.
+pub enum Host {
+    #[cfg(feature = "winit")]
+    Window(Arc<Window>),
+    Offscreen(OffscreenHost),
+}
+
+/// A host's own GPU device, the size to draw at and the colour format of the texture drawn.
+///
+/// The device and queue must come from the **same wgpu version** as this crate (see the workspace `Cargo.toml`).
+pub struct OffscreenHost {
+    pub device: wgpu::Device,
+    pub queue: wgpu::Queue,
+    pub width: u32,
+    pub height: u32,
+    pub format: wgpu::TextureFormat,
+}
+
+impl OffscreenHost {
+    /// A device of our own with no window, for tools, tests and hosts without wgpu of their own.
+    ///
+    /// # Errors
+    /// No usable GPU adapter, or the device could not be made.
+    pub async fn headless(width: u32, height: u32, format: wgpu::TextureFormat) -> Result<Self, RenderError> {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: default_backends(),
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: None,
+                force_fallback_adapter: false,
+            })
+            .await
+            .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor::default())
+            .await
+            .map_err(|error| RenderError::DeviceRequest(error.to_string()))?;
+        tracing_adapter_info(&adapter);
+        Ok(Self { device, queue, width, height, format })
+    }
+}
+
+#[cfg(feature = "winit")]
+impl From<Arc<Window>> for Host {
+    fn from(window: Arc<Window>) -> Self {
+        Self::Window(window)
+    }
+}
+
+impl From<OffscreenHost> for Host {
+    fn from(host: OffscreenHost) -> Self {
+        Self::Offscreen(host)
+    }
+}
+
+/// The backends tried: the browser's on the web, the platform's own elsewhere.
+fn default_backends() -> wgpu::Backends {
+    if cfg!(target_arch = "wasm32") {
+        wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL
+    } else {
+        wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL
+    }
+}
+
+enum Target {
+    #[cfg(feature = "winit")]
+    Window { instance: wgpu::Instance, window: Arc<Window>, surface: Surface<'static> },
+    /// The texture drawn into, which the host reads (`SceneRenderer::offscreen_texture`).
+    Offscreen { texture: wgpu::Texture },
+}
+
+fn offscreen_texture(device: &wgpu::Device, width: u32, height: u32, format: wgpu::TextureFormat) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("svf-offscreen-colour"),
+        size: wgpu::Extent3d { width: width.max(1), height: height.max(1), depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    })
+}
+
+/// What `new_with_mesh_data` needs from the host, whichever it is.
+struct Gpu {
+    adapter: Option<wgpu::Adapter>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    config: SurfaceConfiguration,
+    target: Target,
+}
+
+async fn create_gpu(host: Host) -> Result<Gpu, RenderError> {
+    match host {
+        #[cfg(feature = "winit")]
+        Host::Window(window) => {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: default_backends(),
+                ..wgpu::InstanceDescriptor::new_without_display_handle()
+            });
+            let surface = instance
+                .create_surface(window.clone())
+                .map_err(|error| RenderError::SurfaceCreation(error.to_string()))?;
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: Some(&surface),
+                    force_fallback_adapter: false,
+                })
+                .await
+                .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
+            let (device, queue) = adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .map_err(|error| RenderError::DeviceRequest(error.to_string()))?;
+            let size = window.inner_size();
+            let config = surface
+                .get_default_config(&adapter, size.width.max(1), size.height.max(1))
+                .ok_or(RenderError::UnsupportedSurface)?;
+            surface.configure(&device, &config);
+            Ok(Gpu { adapter: Some(adapter), device, queue, config, target: Target::Window { instance, window, surface } })
+        }
+        Host::Offscreen(h) => {
+            let (width, height) = (h.width.max(1), h.height.max(1));
+            let config = SurfaceConfiguration {
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                format: h.format,
+                width,
+                height,
+                present_mode: wgpu::PresentMode::Fifo,
+                desired_maximum_frame_latency: 2,
+                alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                view_formats: vec![],
+            };
+            let texture = offscreen_texture(&h.device, width, height, h.format);
+            Ok(Gpu { adapter: None, device: h.device, queue: h.queue, config, target: Target::Offscreen { texture } })
+        }
+    }
+}
+
+/// Owns the native surface (or an offscreen texture) and renders indexed scientific meshes with reference axes/grid.
 pub struct SceneRenderer {
-    instance: wgpu::Instance,
-    window: Arc<Window>,
-    surface: Surface<'static>,
+    target: Target,
     device: wgpu::Device,
     queue: wgpu::Queue,
     config: SurfaceConfiguration,
@@ -315,63 +463,63 @@ impl SceneRenderer {
     }
 
     /// Initialize wgpu and create the reference-scene pipeline.
-    pub async fn new(window: Arc<Window>, mesh: &TriangleMesh3) -> Result<Self, RenderError> {
+    pub async fn new(host: impl Into<Host>, mesh: &TriangleMesh3) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mesh(mesh)?;
         // Flat on purpose: `update_mesh` needs the vertex count to stay fixed.
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, Vec::new(), true, false).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, Vec::new(), true, false).await
     }
 
     /// Initialize the renderer with a mesh whose vertices carry authored
     /// display colours (sRGB, 0 to 1), such as a structure's parts. The
     /// headlight starts on: colour is categorical, not a measured value.
     pub async fn new_with_coloured_mesh(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         mesh: &TriangleMesh3,
         colours: &[[f64; 3]],
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_coloured_mesh(mesh, colours)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, Vec::new(), true, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, Vec::new(), true, true).await
     }
 
     /// Like [`Self::new_with_coloured_mesh`], with an opacity per vertex
     /// (0 to 1; below 1 the triangle is drawn translucent after the opaque ones).
     pub async fn new_with_coloured_mesh_rgba(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         mesh: &TriangleMesh3,
         colours: &[[f64; 4]],
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_coloured_mesh_rgba(mesh, colours)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, Vec::new(), true, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, Vec::new(), true, true).await
     }
 
     /// Initialize the renderer with a mesh and prepared vector glyphs from svf-core.
     pub async fn new_with_vector_glyphs(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         mesh: &TriangleMesh3,
         glyphs: &VectorGlyphSet3,
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mesh(mesh)?;
         let vector_vertices = convert_vector_glyphs(glyphs)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, vector_vertices, true, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, vector_vertices, true, true).await
     }
 
     /// Initialize the renderer with a scalar-mapped surface and prepared vector glyphs.
     pub async fn new_with_mapped_surface_and_vectors(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         surface: &svf_core::scalar_visualization::MappedSurface3,
         glyphs: &VectorGlyphSet3,
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mapped_surface(surface)?;
         let vector_vertices = convert_vector_glyphs(glyphs)?;
         // Colour encodes a value here, so the headlight starts off.
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, vector_vertices, false, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, vector_vertices, false, true).await
     }
 
     /// Initialize the renderer with a surface (optionally scalar-mapped) and
     /// the thinned boundary axial glyphs from svf-core. The full surface is
     /// always drawn; glyph endpoints are the exact core endpoints cast to f32.
     pub async fn new_with_axial_glyphs(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         mesh: &TriangleMesh3,
         mapped: Option<&svf_core::scalar_visualization::MappedSurface3>,
         glyphs: &BoundaryAxialGlyphSet3,
@@ -383,7 +531,7 @@ impl SceneRenderer {
         let vector_vertices = convert_axial_glyphs(glyphs)?;
         // Shade a plain surface; keep a scalar-mapped one unshaded so colour stays true.
         Self::new_with_mesh_data(
-            window,
+            host.into(),
             mesh_vertices,
             mesh_indices,
             vector_vertices,
@@ -395,34 +543,34 @@ impl SceneRenderer {
 
     /// Initialize the renderer with a scalar-mapped surface produced by svf-core.
     pub async fn new_with_mapped_surface(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         surface: &svf_core::scalar_visualization::MappedSurface3,
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mapped_surface(surface)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, Vec::new(), false, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, Vec::new(), false, true).await
     }
 
     /// Initialize the renderer with a provenance-preserving mapped isosurface.
     pub async fn new_with_mapped_isosurface(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         surface: &svf_core::isosurface_field_transfer::MappedIsosurface3,
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mapped_isosurface(surface)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, Vec::new(), false, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, Vec::new(), false, true).await
     }
 
     /// Initialize a mapped isosurface with a depth-tested overlay of unique mesh edges.
     pub async fn new_with_mapped_isosurface_and_edges(
-        window: Arc<Window>,
+        host: impl Into<Host>,
         surface: &svf_core::isosurface_field_transfer::MappedIsosurface3,
     ) -> Result<Self, RenderError> {
         let (mesh_vertices, mesh_indices) = convert_mapped_isosurface(surface)?;
         let edge_vertices = convert_isosurface_edges(surface)?;
-        Self::new_with_mesh_data(window, mesh_vertices, mesh_indices, edge_vertices, false, true).await
+        Self::new_with_mesh_data(host.into(), mesh_vertices, mesh_indices, edge_vertices, false, true).await
     }
 
     async fn new_with_mesh_data(
-        window: Arc<Window>,
+        host: Host,
         mesh_vertices: Vec<MeshVertex>,
         mesh_indices: Vec<u32>,
         vector_vertices: Vec<LineVertex>,
@@ -434,34 +582,7 @@ impl SceneRenderer {
         } else {
             (mesh_vertices, mesh_indices)
         };
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN | wgpu::Backends::DX12,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-
-        let surface = instance
-            .create_surface(window.clone())
-            .map_err(|error| RenderError::SurfaceCreation(error.to_string()))?;
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                compatible_surface: Some(&surface),
-                force_fallback_adapter: false,
-            })
-            .await
-            .map_err(|error| RenderError::AdapterRequest(error.to_string()))?;
-
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor::default())
-            .await
-            .map_err(|error| RenderError::DeviceRequest(error.to_string()))?;
-
-        let size = window.inner_size();
-        let config = surface
-            .get_default_config(&adapter, size.width.max(1), size.height.max(1))
-            .ok_or(RenderError::UnsupportedSurface)?;
-        surface.configure(&device, &config);
+        let Gpu { adapter, device, queue, config, target } = create_gpu(host).await?;
         let (depth_texture, depth_view) = create_depth_target(&device, config.width, config.height);
 
         let aspect_ratio = config.width as f64 / config.height as f64;
@@ -714,13 +835,13 @@ impl SceneRenderer {
             })
         };
 
-        tracing_adapter_info(&adapter);
+        if let Some(adapter) = &adapter {
+            tracing_adapter_info(adapter);
+        }
         let overlay = overlay_gpu::OverlayRenderer::new(&device, config.format, DEPTH_FORMAT);
 
         let renderer = Self {
-            instance,
-            window,
-            surface,
+            target,
             device,
             queue,
             config,
@@ -1018,12 +1139,19 @@ impl SceneRenderer {
     ///
     /// Only the camera aspect ratio changes; world-space reference geometry
     /// and scientific coordinates remain untouched.
+    #[cfg(feature = "winit")]
     pub fn resize(&mut self, size: PhysicalSize<u32>) -> Result<(), RenderError> {
-        if size.width == 0 || size.height == 0 {
+        self.resize_to(size.width, size.height)
+    }
+
+    /// [`Self::resize`] without a window type: the new size in pixels. An offscreen renderer makes a new texture, so
+    /// the host must ask for [`Self::offscreen_texture`] again.
+    pub fn resize_to(&mut self, width: u32, height: u32) -> Result<(), RenderError> {
+        if width == 0 || height == 0 {
             return Ok(());
         }
 
-        let aspect_ratio = size.width as f64 / size.height as f64;
+        let aspect_ratio = width as f64 / height as f64;
         let projection = (*self.camera.projection())
             .with_aspect_ratio(aspect_ratio)
             .map_err(|error| RenderError::CameraConfiguration(error.to_string()))?;
@@ -1036,11 +1164,17 @@ impl SceneRenderer {
             bytemuck::bytes_of(&camera_uniform),
         );
 
-        self.config.width = size.width;
-        self.config.height = size.height;
-        self.surface.configure(&self.device, &self.config);
+        self.config.width = width;
+        self.config.height = height;
+        match &mut self.target {
+            #[cfg(feature = "winit")]
+            Target::Window { surface, .. } => surface.configure(&self.device, &self.config),
+            Target::Offscreen { texture } => {
+                *texture = offscreen_texture(&self.device, width, height, self.config.format);
+            }
+        }
         let (depth_texture, depth_view) =
-            create_depth_target(&self.device, size.width, size.height);
+            create_depth_target(&self.device, width, height);
         self._depth_texture = depth_texture;
         self.depth_view = depth_view;
         Ok(())
@@ -1052,33 +1186,63 @@ impl SceneRenderer {
             self.sort_translucent();
         }
         self.sort_part_translucent();
-        let frame = match self.surface.get_current_texture() {
-            CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
-                frame
+        match &self.target {
+            #[cfg(feature = "winit")]
+            Target::Window { surface, window, .. } => {
+                let frame = match surface.get_current_texture() {
+                    CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                    CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => return Ok(()),
+                    CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
+                        self.reconfigure_surface();
+                        return Ok(());
+                    }
+                    CurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
+                };
+                let view = frame.texture.create_view(&wgpu::TextureViewDescriptor::default());
+                self.draw_to(&view);
+                window.pre_present_notify();
+                frame.present();
             }
-            CurrentSurfaceTexture::Occluded | CurrentSurfaceTexture::Timeout => return Ok(()),
-            CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                self.reconfigure_surface();
-                return Ok(());
+            Target::Offscreen { texture } => {
+                let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+                self.draw_to(&view);
             }
-            CurrentSurfaceTexture::Validation => return Err(RenderError::SurfaceValidation),
-        };
-
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("svf-reference-frame-encoder"),
-            });
-
-        self.encode_scene(&mut encoder, &view, &self.depth_view);
-
-        self.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
-        frame.present();
+        }
         Ok(())
+    }
+
+    /// Draw the scene into a texture view the **host** owns (any size equal to the renderer's, in the renderer's colour
+    /// format). For a host that already composes its own frame.
+    pub fn render_into(&mut self, view: &wgpu::TextureView) {
+        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
+            self.sort_translucent();
+        }
+        self.sort_part_translucent();
+        self.draw_to(view);
+    }
+
+    /// The texture an offscreen renderer draws into, or `None` for a window. The host reads or composes it.
+    #[must_use]
+    pub fn offscreen_texture(&self) -> Option<&wgpu::Texture> {
+        match &self.target {
+            Target::Offscreen { texture } => Some(texture),
+            #[cfg(feature = "winit")]
+            Target::Window { .. } => None,
+        }
+    }
+
+    /// The device and queue, for a host that needs to share them.
+    #[must_use]
+    pub fn device_and_queue(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
+
+    fn draw_to(&self, view: &wgpu::TextureView) {
+        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("svf-reference-frame-encoder"),
+        });
+        self.encode_scene(&mut encoder, view, &self.depth_view);
+        self.queue.submit([encoder.finish()]);
     }
 
     /// Record the scene pass into `encoder`. Shared by the window frame and
@@ -1294,10 +1458,13 @@ impl SceneRenderer {
         Ok(CapturedImage { width, height, rgba })
     }
 
+    #[cfg(feature = "winit")]
     fn reconfigure_surface(&mut self) {
-        if let Ok(surface) = self.instance.create_surface(self.window.clone()) {
-            self.surface = surface;
-            self.surface.configure(&self.device, &self.config);
+        if let Target::Window { instance, window, surface } = &mut self.target {
+            if let Ok(fresh) = instance.create_surface(window.clone()) {
+                *surface = fresh;
+                surface.configure(&self.device, &self.config);
+            }
         }
     }
 }
