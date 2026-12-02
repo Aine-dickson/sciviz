@@ -106,7 +106,10 @@ with about 75% confidence that SVF produces valuable output across several subje
   `c10-heartbeat-cycle`, not merged, user has not seen it live):** the SVF side is built: repeating items (`repeats: true`,
   `set_cycle_time`), the circulation kit's `Heartbeat`, `fixtures/items/heartbeat.item.ron`, 7 tests (6 in svf-core, 1 in svf-player), 780 pass in the workspace,
   stills in `docs/evidence/c10-heartbeat/`. Next: the user watches it (`svf-explorer --structure fixtures\items\heartbeat.item.ron
-  --timeline story`, it loops); then Prismal's MS-001 and the heart-rate model (Prismal side, user's call), then the browser proof.
+  --timeline story`, it loops); then the browser proof. **Prismal side done 2026-12-02** (repo C:/Users/USER/Prismal, branch `host-typed-observations`, commit
+  a97df9b, local only, not pushed): `observation_data` (MS-001, D-108), `live` read at the instant shown, and
+  `examples/heart-rate.md`; Prismal tests pass (391). The user allowed Claude to work in Prismal for SVF-related changes; Prismal's
+  rules apply there (no AI attribution, no em dashes, register entries).
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified

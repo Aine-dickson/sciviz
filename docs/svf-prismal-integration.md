@@ -1,6 +1,6 @@
 # SVF and Prismal together: a design note, with one worked case
 
-Written 2026-12-02. Status: **design note for the user's decision. SVF side of the first case built (C10, section 7); Prismal and Mava sides not started.** It follows
+Written 2026-12-02. Status: **design note for the user's decision. SVF side (C10, section 7) and Prismal side (section 8) of the first case built; the Rux element and the browser proof are not.** It follows
 `docs/svf-prismal-boundary.md` (which tool carries what) and answers the question that note left open: how the two tools
 work in one lesson. Facts about Prismal were read from its repo (`C:\Users\USER\Prismal`, `docs/spec/05-host-interface.md`,
 `docs/field-reports/mava-studio-2.md`) on this date. Prismal is not edited from here.
@@ -134,4 +134,23 @@ Rule for each step: **build it only when a lesson demands it**, as the SVF direc
 - Stills at 0.01, 0.35, 1.0 and 1.6 s: `docs/evidence/c10-heartbeat/`. Looked at by Claude: the heart is visible with
   blood in the right chambers, but the chambers are see-through and the squeeze (0.90 and 0.86 of size) is hard to judge
   from stills. **Not judged live by the user.** A moving look is the first thing to do.
-- Not built: the Prismal heart-rate model, MS-001 (Prismal's side), the glue, the Rux element, the browser proof.
+- Not built: the glue, the Rux element, the browser proof.
+
+## 8. Built: the Prismal side of the first case (2026-12-02, Prismal branch `host-typed-observations`, commit a97df9b, not pushed)
+
+Done in the Prismal repo with the owner's go-ahead for SVF-related changes, under Prismal's own rules (register entry D-108,
+no AI attribution, plain punctuation).
+
+- **MS-001 closed.** A new host operation `observation_data` answers each observation as a typed value (`kind: value`, the IR
+  `type`, the number in coherent SI units), a series of `[instant, value]` pairs, or event records. `observations` (text) is
+  unchanged.
+- **A bug found on the way, and fixed.** The spec says `live` is "the current value at the displayed instant"; the code read it
+  at the *end of the run*. A host that seeks (any host) would have read the wrong instant. In an interactive session `live` is
+  now the value at the instant shown. A test fails without the fix (620 beats read at 100 s instead of 187.7).
+- **The heart-rate model** is `examples/heart-rate.md` in Prismal: effort slider, a rate closing on a target (faster up than
+  down), `der(beats) = rate`, and three run cases checked against closed forms (rest, jogging, recovery). Rest 70 and top 190 a
+  minute and the time constants (30 s up, 60 s down) are **chosen to show the shape, with a source owed**.
+- **The glue is now three calls a frame**: `seek` the Prismal instance, `observation_data`, then `set_cycle_time(beats * 3.0)`
+  on the SVF player. Prismal runs 391 tests with 0 failures.
+- Still not built: the Rux element, the browser proof (both players in one page), and any user viewing.
+
