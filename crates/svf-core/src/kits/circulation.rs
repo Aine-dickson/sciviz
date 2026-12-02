@@ -556,6 +556,9 @@ impl CirculationKit {
                 at_s: 0.0,
                 stay: false,
                 key: Some("Air".to_owned()),
+                molecule: None,
+                min_gap: None,
+                fill: false,
             },
         };
         let paths = self.air_paths();

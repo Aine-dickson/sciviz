@@ -23,6 +23,8 @@ use crate::structure::{PartRange, StructureGeometry};
 
 /// Most particles in one generator (the first cut draws them as merged low-poly spheres).
 pub const MAX_PARTICLES: usize = 2000;
+/// How far a particle may sit from the middle of its grid cell at the start of a filled box, as a fraction of the cell.
+const FILL_JITTER: f64 = 0.1;
 /// Most stored positions (particles times steps) in one [`Spread`].
 pub const MAX_STORED_POSITIONS: usize = 20_000_000;
 
@@ -39,6 +41,8 @@ pub enum ParticleError {
     StartOutsideContainer,
     /// A flow path needs at least two distinct points.
     BadPath,
+    /// The particles cannot all fit the container with the required gap between them.
+    TooCrowded,
 }
 
 impl fmt::Display for ParticleError {
@@ -50,6 +54,7 @@ impl fmt::Display for ParticleError {
             Self::TooManySteps => write!(f, "too many particles times steps to store"),
             Self::StartOutsideContainer => write!(f, "the start region does not lie inside the container"),
             Self::BadPath => write!(f, "a flow path needs at least two distinct finite points"),
+            Self::TooCrowded => write!(f, "the particles do not fit with that gap between them"),
         }
     }
 }
@@ -171,6 +176,10 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
+fn dist2(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|k| (a[k] - b[k]) * (a[k] - b[k])).sum()
+}
+
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -222,9 +231,94 @@ impl ShapeDocument {
 pub struct ParticleGroup {
     pub id: String,
     pub positions: Vec<[f64; 3]>,
-    /// Radius of each drawn sphere.
+    /// Radius of each drawn sphere (for a molecule, of its central atom: see [`MoleculeShape`]).
     pub radius: f64,
     pub colour: [f64; 3],
+    /// When set, each particle is drawn as a bent three-atom molecule instead of one sphere.
+    pub molecule: Option<MoleculeShape>,
+}
+
+/// A molecule as written in a structure file: the end atoms' size and colour and the bonds. The central atom takes
+/// the action's own `particle_radius` and `colour`.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MoleculeDocument {
+    pub bond_length: f64,
+    /// The angle between the two bonds, in degrees (0 to 180, exclusive).
+    pub angle_deg: f64,
+    pub end_radius: f64,
+    pub end_colour: (f64, f64, f64),
+}
+
+impl MoleculeDocument {
+    /// The shape for one group, spinning from `spin_seed`, shown at time 0.
+    pub fn shape(&self, spin_seed: u64) -> Result<MoleculeShape, ParticleError> {
+        positive("bond length", self.bond_length)?;
+        positive("end radius", self.end_radius)?;
+        if !(self.angle_deg.is_finite() && self.angle_deg > 0.0 && self.angle_deg < 180.0) {
+            return Err(ParticleError::NotPositive("bond angle between 0 and 180"));
+        }
+        let c = [self.end_colour.0, self.end_colour.1, self.end_colour.2];
+        if !c.iter().all(|v| v.is_finite() && (0.0..=1.0).contains(v)) {
+            return Err(ParticleError::NotFinite("end colour (0 to 1)"));
+        }
+        Ok(MoleculeShape {
+            bond_length: self.bond_length,
+            angle_deg: self.angle_deg,
+            end_radius: self.end_radius,
+            end_colour: c,
+            spin_seed,
+            time: 0.0,
+        })
+    }
+}
+
+/// A bent three-atom molecule such as water: the central atom is at the particle's position (drawn in the
+/// group's colour and radius) and two end atoms sit `bond_length` away, `angle_deg` apart. Each molecule tumbles:
+/// its orientation is a pure function of `(spin_seed, particle index, time)`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MoleculeShape {
+    pub bond_length: f64,
+    /// The angle between the two bonds, in degrees.
+    pub angle_deg: f64,
+    pub end_radius: f64,
+    pub end_colour: [f64; 3],
+    pub spin_seed: u64,
+    /// The time the orientation is taken at, in seconds.
+    pub time: f64,
+}
+
+impl MoleculeShape {
+    /// Where the two end atoms are, relative to the central atom, for particle `i` (the molecule's own axes
+    /// turned by a fixed random orientation and then a steady random spin).
+    #[must_use]
+    pub fn end_offsets(&self, i: usize) -> [[f64; 3]; 2] {
+        let mut rng = Rng::new(self.spin_seed ^ 0x6D6F_6C65_6375_6C65, i as u64);
+        let (fixed_axis, fixed_angle) = (rng.direction(), rng.unit() * 360.0);
+        let (spin_axis, rate_deg) = (rng.direction(), 30.0 + rng.unit() * 60.0);
+        let half = (self.angle_deg * 0.5).to_radians();
+        let (s, c) = half.sin_cos();
+        [[s, c, 0.0], [-s, c, 0.0]].map(|v| {
+            let v = [v[0] * self.bond_length, v[1] * self.bond_length, v[2] * self.bond_length];
+            rotate_about(rotate_about(v, fixed_axis, fixed_angle), spin_axis, rate_deg * self.time)
+        })
+    }
+}
+
+/// Rotate `v` about the unit `axis` by `degrees` (Rodrigues' formula).
+fn rotate_about(v: [f64; 3], axis: [f64; 3], degrees: f64) -> [f64; 3] {
+    let (s, c) = degrees.to_radians().sin_cos();
+    let k = dot(axis, v);
+    let cross = [
+        axis[1] * v[2] - axis[2] * v[1],
+        axis[2] * v[0] - axis[0] * v[2],
+        axis[0] * v[1] - axis[1] * v[0],
+    ];
+    [
+        v[0] * c + cross[0] * s + axis[0] * k * (1.0 - c),
+        v[1] * c + cross[1] * s + axis[1] * k * (1.0 - c),
+        v[2] * c + cross[2] * s + axis[2] * k * (1.0 - c),
+    ]
 }
 
 /// Unit icosahedron faces (outward, counter-clockwise) over [`icosahedron`].
@@ -248,6 +342,46 @@ fn icosahedron() -> [[f64; 3]; 12] {
     })
 }
 
+/// One closed 20-triangle sphere.
+fn append_sphere(
+    points: &mut Vec<WorldPoint3>,
+    indices: &mut Vec<u32>,
+    colours: &mut Vec<[f64; 3]>,
+    sphere: &[[f64; 3]; 12],
+    centre: [f64; 3],
+    radius: f64,
+    colour: [f64; 3],
+) {
+    #[allow(clippy::cast_possible_truncation)]
+    let base = points.len() as u32;
+    for v in sphere {
+        points.push(WorldPoint3::new(centre[0] + v[0] * radius, centre[1] + v[1] * radius, centre[2] + v[2] * radius));
+        colours.push(colour);
+    }
+    for f in &ICOSAHEDRON_FACES {
+        indices.extend(f.iter().map(|i| base + i));
+    }
+}
+
+/// Every particle of a group as spheres: one each, or three each for a molecule. Both drawing paths use this.
+fn append_group(
+    points: &mut Vec<WorldPoint3>,
+    indices: &mut Vec<u32>,
+    colours: &mut Vec<[f64; 3]>,
+    group: &ParticleGroup,
+) {
+    let sphere = icosahedron();
+    for (i, centre) in group.positions.iter().enumerate() {
+        append_sphere(points, indices, colours, &sphere, *centre, group.radius, group.colour);
+        if let Some(m) = &group.molecule {
+            for o in m.end_offsets(i) {
+                let end = [centre[0] + o[0], centre[1] + o[1], centre[2] + o[2]];
+                append_sphere(points, indices, colours, &sphere, end, m.end_radius, m.end_colour);
+            }
+        }
+    }
+}
+
 /// The particles alone, each a small closed 20-triangle sphere, with one colour per vertex: the triangles
 /// [`StructureGeometry::with_particles`] appends after the parts, in the same order. `None` when there are none.
 #[must_use]
@@ -255,26 +389,11 @@ pub fn particle_mesh(groups: &[ParticleGroup]) -> Option<(TriangleMesh3, Vec<[f6
     if groups.iter().all(|g| g.positions.is_empty()) {
         return None;
     }
-    let sphere = icosahedron();
     let mut points: Vec<WorldPoint3> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
     let mut colours: Vec<[f64; 3]> = Vec::new();
     for group in groups {
-        for centre in &group.positions {
-            #[allow(clippy::cast_possible_truncation)]
-            let base = points.len() as u32;
-            for v in &sphere {
-                points.push(WorldPoint3::new(
-                    centre[0] + v[0] * group.radius,
-                    centre[1] + v[1] * group.radius,
-                    centre[2] + v[2] * group.radius,
-                ));
-                colours.push(group.colour);
-            }
-            for f in &ICOSAHEDRON_FACES {
-                indices.extend(f.iter().map(|i| base + i));
-            }
-        }
+        append_group(&mut points, &mut indices, &mut colours, group);
     }
     Some((TriangleMesh3::new(points, indices).expect("particle spheres are finite closed meshes"), colours))
 }
@@ -289,26 +408,11 @@ impl StructureGeometry {
         if groups.iter().all(|g| g.positions.is_empty()) {
             return self.clone();
         }
-        let sphere = icosahedron();
         let mut points: Vec<WorldPoint3> = self.mesh().vertices().to_vec();
         let mut indices: Vec<u32> = self.mesh().indices().to_vec();
         let mut colours = self.colours().to_vec();
         for group in groups {
-            for centre in &group.positions {
-                #[allow(clippy::cast_possible_truncation)]
-                let base = points.len() as u32;
-                for v in &sphere {
-                    points.push(WorldPoint3::new(
-                        centre[0] + v[0] * group.radius,
-                        centre[1] + v[1] * group.radius,
-                        centre[2] + v[2] * group.radius,
-                    ));
-                    colours.push(group.colour);
-                }
-                for f in &ICOSAHEDRON_FACES {
-                    indices.extend(f.iter().map(|i| base + i));
-                }
-            }
+            append_group(&mut points, &mut indices, &mut colours, group);
         }
         let ranges: Vec<PartRange> = self.ranges().to_vec();
         let mesh = TriangleMesh3::new(points, indices).expect("particle spheres are finite closed meshes");
@@ -392,6 +496,11 @@ pub struct SpreadSpec {
     /// Length of the walk in seconds; later times show the last position.
     pub duration_s: f64,
     pub seed: u64,
+    /// No two particle centres may come closer than this (0 for no rule). A step that would break it is tried the
+    /// other way round, then skipped, as for the container wall.
+    pub min_gap: f64,
+    /// Start spread through this box (on a shuffled, slightly jittered grid) instead of in the start ball.
+    pub fill: Option<Box3>,
 }
 
 /// Particles wandering inside a container, from a small start region.
@@ -429,23 +538,56 @@ impl Spread {
             return Err(ParticleError::TooManySteps);
         }
 
-        let mut positions = Vec::with_capacity(spec.count * (steps + 1));
+        if !spec.min_gap.is_finite() || spec.min_gap < 0.0 {
+            return Err(ParticleError::NotFinite("minimum gap"));
+        }
+        let mut positions: Vec<[f64; 3]> = Vec::with_capacity(spec.count * (steps + 1));
         let mut rngs: Vec<Rng> = (0..spec.count).map(|i| Rng::new(spec.seed, i as u64)).collect();
-        for rng in &mut rngs {
-            let mut found = None;
-            for _ in 0..200 {
-                let o = rng.in_ball();
-                let p = [
-                    spec.start[0] + o[0] * spec.start_radius,
-                    spec.start[1] + o[1] * spec.start_radius,
-                    spec.start[2] + o[2] * spec.start_radius,
-                ];
-                if container.contains(p) {
-                    found = Some(p);
-                    break;
-                }
+        let gap2 = spec.min_gap * spec.min_gap;
+        if let Some(b) = &spec.fill {
+            // A grid with at least `count` cells, the cells taken in a shuffled order, each point jittered a little.
+            let per_axis = (1..).find(|n: &usize| n * n * n >= spec.count).unwrap_or(1);
+            #[allow(clippy::cast_precision_loss)]
+            let cell: [f64; 3] = std::array::from_fn(|a| (b.max[a] - b.min[a]) / per_axis as f64);
+            let mut cells: Vec<usize> = (0..per_axis * per_axis * per_axis).collect();
+            let mut shuffle = Rng::new(spec.seed, u64::MAX);
+            for k in (1..cells.len()).rev() {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss, clippy::cast_precision_loss)]
+                let j = ((shuffle.unit() * (k + 1) as f64) as usize).min(k);
+                cells.swap(k, j);
             }
-            positions.push(found.ok_or(ParticleError::StartOutsideContainer)?);
+            for (i, rng) in rngs.iter_mut().enumerate() {
+                let c = cells[i];
+                let index = [c % per_axis, (c / per_axis) % per_axis, c / (per_axis * per_axis)];
+                #[allow(clippy::cast_precision_loss)]
+                let p: [f64; 3] =
+                    std::array::from_fn(|a| b.min[a] + (index[a] as f64 + 0.5 + FILL_JITTER * rng.signed()) * cell[a]);
+                if !container.contains(p) {
+                    return Err(ParticleError::StartOutsideContainer);
+                }
+                positions.push(p);
+            }
+            if positions.iter().enumerate().any(|(i, p)| positions[..i].iter().any(|q| dist2(*p, *q) < gap2)) {
+                return Err(ParticleError::TooCrowded);
+            }
+        } else {
+            for rng in &mut rngs {
+                let mut found = None;
+                for _ in 0..200 {
+                    let o = rng.in_ball();
+                    let p = [
+                        spec.start[0] + o[0] * spec.start_radius,
+                        spec.start[1] + o[1] * spec.start_radius,
+                        spec.start[2] + o[2] * spec.start_radius,
+                    ];
+                    if container.contains(p) && positions.iter().all(|q| dist2(p, *q) >= gap2) {
+                        found = Some(p);
+                        break;
+                    }
+                }
+                let error = if spec.min_gap > 0.0 { ParticleError::TooCrowded } else { ParticleError::StartOutsideContainer };
+                positions.push(found.ok_or(error)?);
+            }
         }
         for step in 0..steps {
             for (i, rng) in rngs.iter_mut().enumerate() {
@@ -458,12 +600,20 @@ impl Spread {
                         here[2] + sign * d[2] * spec.step_length,
                     ]
                 };
+                // Particles before `i` have already moved this step; the others have not.
+                let clear = |p: [f64; 3], positions: &[[f64; 3]]| {
+                    gap2 == 0.0
+                        || (0..spec.count).filter(|&j| j != i).all(|j| {
+                            let row = if j < i { step + 1 } else { step };
+                            dist2(p, positions[row * spec.count + j]) >= gap2
+                        })
+                };
                 let forward = try_to(1.0);
-                let next = if container.contains(forward) {
+                let next = if container.contains(forward) && clear(forward, &positions) {
                     forward
                 } else {
                     let back = try_to(-1.0);
-                    if container.contains(back) { back } else { here }
+                    if container.contains(back) && clear(back, &positions) { back } else { here }
                 };
                 positions.push(next);
             }
@@ -644,6 +794,8 @@ mod tests {
             steps_per_second: 20.0,
             duration_s: 10.0,
             seed,
+            min_gap: 0.0,
+            fill: None,
         }
     }
 
@@ -672,7 +824,7 @@ mod tests {
             vec![],
             vec![],
         );
-        let group = ParticleGroup { id: "g".into(), positions: vec![[1.0, 2.0, 3.0], [-4.0, 0.0, 0.0]], radius: 0.5, colour: [1.0, 0.0, 0.0] };
+        let group = ParticleGroup { id: "g".into(), positions: vec![[1.0, 2.0, 3.0], [-4.0, 0.0, 0.0]], radius: 0.5, colour: [1.0, 0.0, 0.0], molecule: None };
         let drawn = base.with_particles(&[group.clone()]);
         assert_eq!(drawn.mesh().indices().len(), 2 * 20 * 3);
         assert_eq!(drawn.colours().len(), drawn.mesh().vertices().len());
@@ -807,7 +959,7 @@ mod tests {
         let c = MeshContainer::new(&mesh);
         let s = Spread::new(
             &SpreadSpec { count: 20, start: [0.0; 3], start_radius: 0.3, step_length: 0.4,
-                steps_per_second: 10.0, duration_s: 5.0, seed: 8 },
+                steps_per_second: 10.0, duration_s: 5.0, seed: 8, min_gap: 0.0, fill: None },
             &c,
         )
         .unwrap();
@@ -901,5 +1053,139 @@ mod tests {
         assert_eq!(bad(&|s| s.path[1] = [f64::INFINITY, 0.0, 0.0]), ParticleError::NotFinite("path point"));
         assert_eq!(bad(&|s| s.lateral_radius = -1.0), ParticleError::NotFinite("lateral radius"));
         assert_eq!(Flow::new(&stem()).unwrap().position(40, 0.0), None);
+    }
+
+    /// A liquid-like box: 111 molecules in a 2-unit cube, no two centres closer than 0.32.
+    fn liquid(seed: u64, steps: f64) -> (SpreadSpec, Box3) {
+        let b = Box3 { min: [0.0; 3], max: [2.0; 3] };
+        let spec = SpreadSpec {
+            count: 111,
+            start: [1.0; 3],
+            start_radius: 1.0,
+            step_length: 0.05,
+            steps_per_second: 20.0,
+            duration_s: steps,
+            seed,
+            min_gap: 0.32,
+            fill: Some(b),
+        };
+        (spec, b)
+    }
+
+    #[test]
+    fn a_filled_box_starts_spread_out_and_no_two_centres_ever_come_closer_than_the_gap() {
+        let (spec, b) = liquid(3, 20.0);
+        let started = std::time::Instant::now();
+        let s = Spread::new(&spec, &b).unwrap();
+        eprintln!("liquid replay: {:?} for {} particles, {} s", started.elapsed(), spec.count, spec.duration_s);
+        let at = |k: usize| s.positions_at(k as f64 / 20.0);
+        let first = at(0);
+        // Spread through the whole box, not clumped: every octant holds some.
+        let mut octants = [0_usize; 8];
+        for p in &first {
+            octants[usize::from(p[0] > 1.0) + 2 * usize::from(p[1] > 1.0) + 4 * usize::from(p[2] > 1.0)] += 1;
+        }
+        assert!(octants.iter().all(|&n| n > 5), "{octants:?}");
+        let mut closest = f64::INFINITY;
+        for k in 0..=400 {
+            let row = at(k);
+            for (i, p) in row.iter().enumerate() {
+                assert!(b.contains(*p), "step {k} particle {i} left the box: {p:?}");
+                for q in &row[..i] {
+                    closest = closest.min(dist(*p, *q));
+                }
+            }
+        }
+        assert!(closest >= 0.32 - 1e-12, "closest centres {closest}");
+        // They really move: some particle ends far from its start.
+        let last = at(400);
+        assert!(first.iter().zip(&last).any(|(a, z)| dist(*a, *z) > 0.2));
+    }
+
+    #[test]
+    fn a_filled_box_is_deterministic_and_depends_on_the_seed_and_crowding_is_refused() {
+        let (spec, b) = liquid(3, 2.0);
+        assert_eq!(Spread::new(&spec, &b).unwrap(), Spread::new(&spec, &b).unwrap());
+        let (other, _) = liquid(4, 2.0);
+        assert_ne!(Spread::new(&spec, &b).unwrap(), Spread::new(&other, &b).unwrap());
+        // A gap bigger than the grid can give is refused, not quietly broken.
+        let crowded = SpreadSpec { min_gap: 1.5, ..spec };
+        assert_eq!(Spread::new(&crowded, &b).unwrap_err(), ParticleError::TooCrowded);
+        let negative = SpreadSpec { min_gap: -1.0, ..spec };
+        assert!(Spread::new(&negative, &b).is_err());
+    }
+
+    #[test]
+    fn a_gap_also_holds_for_a_ball_start() {
+        let c = Box3 { min: [-1.0; 3], max: [1.0; 3] };
+        let spec = SpreadSpec {
+            count: 20, start: [0.0; 3], start_radius: 0.8, step_length: 0.05, steps_per_second: 20.0,
+            duration_s: 5.0, seed: 1, min_gap: 0.3, fill: None,
+        };
+        let s = Spread::new(&spec, &c).unwrap();
+        for k in 0..=100 {
+            let row = s.positions_at(k as f64 / 20.0);
+            for (i, p) in row.iter().enumerate() {
+                assert!(row[..i].iter().all(|q| dist(*p, *q) >= 0.3 - 1e-12));
+            }
+        }
+        // Twenty centres 0.3 apart cannot start in a ball of radius 0.05.
+        let tight = SpreadSpec { start_radius: 0.05, ..spec };
+        assert_eq!(Spread::new(&tight, &c).unwrap_err(), ParticleError::TooCrowded);
+    }
+
+    fn water(time: f64) -> MoleculeShape {
+        MoleculeShape {
+            bond_length: 0.96, angle_deg: 104.5, end_radius: 0.4, end_colour: [1.0; 3], spin_seed: 5, time,
+        }
+    }
+
+    #[test]
+    fn a_molecule_keeps_its_bond_lengths_and_angle_while_it_tumbles() {
+        for i in [0_usize, 1, 17] {
+            for t in [0.0, 0.7, 12.5] {
+                let [a, b] = water(t).end_offsets(i);
+                assert!((dot(a, a).sqrt() - 0.96).abs() < 1e-9 && (dot(b, b).sqrt() - 0.96).abs() < 1e-9);
+                let angle = (dot(a, b) / (0.96 * 0.96)).acos().to_degrees();
+                assert!((angle - 104.5).abs() < 1e-6, "{angle}");
+            }
+        }
+        // It really turns, each molecule its own way, and the same on every call.
+        assert_ne!(water(0.0).end_offsets(3), water(1.0).end_offsets(3));
+        assert_ne!(water(0.0).end_offsets(3), water(0.0).end_offsets(4));
+        assert_eq!(water(2.0).end_offsets(3), water(2.0).end_offsets(3));
+        assert_ne!(
+            water(2.0).end_offsets(3),
+            MoleculeShape { spin_seed: 6, ..water(2.0) }.end_offsets(3)
+        );
+    }
+
+    #[test]
+    fn a_molecule_group_draws_three_closed_spheres_a_particle_on_both_paths() {
+        let group = ParticleGroup {
+            id: "w".into(),
+            positions: vec![[0.0; 3], [5.0, 0.0, 0.0]],
+            radius: 0.6,
+            colour: [1.0, 0.0, 0.0],
+            molecule: Some(water(1.0)),
+        };
+        let (mesh, colours) = particle_mesh(std::slice::from_ref(&group)).unwrap();
+        assert_eq!(mesh.indices().len(), 2 * 3 * 20 * 3);
+        assert_eq!(colours.len(), mesh.vertices().len());
+        // First molecule: the oxygen is red, then two white hydrogens.
+        assert_eq!(colours[0], [1.0, 0.0, 0.0]);
+        assert_eq!(colours[12], [1.0; 3]);
+        assert_eq!(colours[24], [1.0; 3]);
+        // The geometry path agrees with the standalone mesh.
+        let empty = StructureGeometry::from_parts(
+            TriangleMesh3::new(
+                vec![WorldPoint3::new(0.0, 0.0, 0.0), WorldPoint3::new(1.0, 0.0, 0.0), WorldPoint3::new(0.0, 1.0, 0.0)],
+                vec![0, 1, 2],
+            ).unwrap(),
+            vec![[0.5; 3]; 3],
+            Vec::new(),
+        );
+        let drawn = empty.with_particles(&[group]);
+        assert_eq!(&drawn.mesh().vertices()[3..], mesh.vertices());
     }
 }
