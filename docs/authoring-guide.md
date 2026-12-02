@@ -61,7 +61,15 @@ You never write a position, a size or a time. The kit places everything, and the
   and `Breathe(Out)` move ribs, diaphragm, lungs and air; a breath in comes only from rest, and out only after one in.
   Parts to label: also `right-lung`, `left-lung`, `diaphragm`. Example: `fixtures/items/breathing-circulation.item.ron`.
 
-An item uses one kind of object: circuit, chemistry, biology (tract) or circulation, not a mixture.
+**Matter.**
+
+- `Glass(id: "glass")`: a glass of water with a small zoom box in it. `ZoomIn("glass")` flies the camera into the box (8 s):
+  the glass and the water fade and the water molecules appear, moving. `ZoomOut("glass")` flies back. The molecules can't be
+  switched on or off by you: they are shown exactly while the camera is in the box. A zoom can't be in the first beat.
+  Names to point at and label: `glass.wall`, `glass.water`, `glass.zoom-box` (its label says how much the molecules are
+  magnified). Don't write a `camera` on a beat in this kind of item. Example: `fixtures/items/water-molecules.item.ron`.
+
+An item uses one kind of object: circuit, chemistry, biology (tract), circulation or matter, not a mixture.
 
 ## 4. The story
 
