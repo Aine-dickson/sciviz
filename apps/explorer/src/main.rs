@@ -1,11 +1,10 @@
 use std::sync::Arc;
 
-mod camera_setup;
 mod screenshot;
-mod structure_view;
 mod vtk_loading;
 mod vsepr_demo;
 
+use svf_player::{camera_setup, structure_view};
 use vtk_loading::ImportedScene;
 
 use svf_core::{
