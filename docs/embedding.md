@@ -39,8 +39,6 @@ Screenshots: `docs/evidence/c9-portable/`. Run the browser proof with `apps/web-
 
 ## Not built yet
 
-- **An item bundle** (one file with the item and its meshes). Today an item is a text file plus loose mesh files, read through
-  a reader function; the web demo embeds its one item in the module.
 - **WebGL2 support** (needs the per-part table moved off storage buffers). **Planned future feature, not scheduled**
   (decided 2026-12-02): initial clients are expected to be on mid-range or better devices, so the web target is WebGPU-only
   for now. Revisit if learners turn out to be on older phones, older iOS or locked-down school machines.
@@ -63,3 +61,20 @@ Verified with real input, not only unit tests (10 controller tests, 766 workspac
   middle-drag pan, one-finger orbit, two-finger pinch, tap pick: 8 of 8 pass. Screenshots: `web-input-*.png`.
 - **Not verified live:** touch in the Explorer window. The `WindowEvent::Touch` wiring compiles and uses the same controller
   calls the browser run exercises, but Windows rejected my touch-injection attempt (error 87), so no real finger event reached it.
+
+## Item bundle (built 2026-12-02)
+
+`svf_core::bundle::Bundle` is one file that holds an item document and every file it names, so a host that cannot read a
+folder loads an item from one fetch. Layout: magic `SVFBUNDLE1
+`, an entry count, then name and data per entry
+(`item.ron` first, the rest in name order), then an FNV-1a hash of everything before it. Writing is deterministic. Reading
+refuses a wrong magic or version, a cut-short file, a hash mismatch (damage), names that are not plain file names, duplicate
+names and a missing item. `Bundle::pack` compiles the item once with a recording reader, so a bundle holds exactly the files
+the item reads (the digestive item: its tract file and mesh, 640 KB; a plain item: none). `Bundle::compile` reads only from
+the bundle. The core does no file IO; the tool is `cargo run --release -p svf-core --example bundle -- pack <item.ron> <out.svfb>`
+(and `check <file.svfb>`).
+
+Checked: 7 tests in `crates/svf-core/tests/bundle.rs` (round trip, stable bytes, bad bytes refused with the reason, unsafe
+names refused, a missing file named in the error, and four items compile from a bundle to exactly the same compiled text as
+from files); the digestive bundle loaded in the browser with `?bundle=digestive.svfb` (WebGPU, 34 frames a second,
+`docs/evidence/c9-portable/web-bundle-digestive-50.png`). The bundle is not compressed.

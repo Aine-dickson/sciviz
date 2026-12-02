@@ -15,3 +15,5 @@ python apps/web-demo/drive_input.py out                         # sends real mou
 To look at it yourself, serve `apps/web-demo` (`python -m http.server -d apps/web-demo 8000`) and open
 `http://localhost:8000/?t=26` (paused at 26 s) or `?play=1` (plays). Add `&nogpu=1` to hide WebGPU: the WebGL2 fallback is
 known not to work yet (`docs/embedding.md`).
+
+`?bundle=<file.svfb>` loads an item bundle (made with `cargo run --release -p svf-core --example bundle -- pack <item.ron> <out.svfb>`, put beside `index.html`) instead of the embedded water item: `python apps/web-demo/drive.py 50 out.png --bundle digestive.svfb`.

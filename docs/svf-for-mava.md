@@ -73,7 +73,7 @@ Explorer locks the exe). Tests: `cargo test --release --workspace` (756 pass at 
 
 - SVF runs on the desktop and, as a proof, in a **browser** (WebGPU, 59 frames a second); its renderer can draw with no window
   into a texture on a **host's own wgpu device** (SVF is on wgpu 29, Rux's version). Android is **compile-checked only**.
-  Still missing: pointer input in the host-neutral player, a one-file item bundle, WebGL2, and the Rux element itself.
+  Built for a host: pointer input (mouse and touch) in the host-neutral player, and a one-file item bundle. Still missing: WebGL2 (planned, not scheduled; WebGPU only for now), a test on a real Android device, and the Rux element itself.
   Read `docs/embedding.md` for the contract and the measured results.
 - Items are authored by editing text files and compiling; there is no editor.
 - One kit per item (circuit, chemistry, biology, circulation or matter cannot be mixed in one item).

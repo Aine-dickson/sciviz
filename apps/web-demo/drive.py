@@ -35,7 +35,7 @@ async def run(args):
     flags = ["--headless=new", f"--remote-debugging-port={args.debug_port}", f"--user-data-dir={profile}",
              "--no-first-run", "--ignore-gpu-blocklist", "--window-size=1300,900"]
     flags += ["--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU"]
-    url = f"http://127.0.0.1:{args.port}/index.html?t={args.seconds}" + ("&play=1" if args.play else "") + ("&nogpu=1" if args.backend == "webgl" else "")
+    url = f"http://127.0.0.1:{args.port}/index.html?t={args.seconds}" + ("&play=1" if args.play else "") + ("&nogpu=1" if args.backend == "webgl" else "") + (f"&bundle={args.bundle}" if args.bundle else "")
     proc = subprocess.Popen([browser, *flags, url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         ws_url = None
@@ -100,6 +100,7 @@ p.add_argument("out")
 p.add_argument("--frames", type=int, default=3)
 p.add_argument("--backend", default="webgpu")
 p.add_argument("--play", action="store_true")
+p.add_argument("--bundle", default=None)
 p.add_argument("--timeout", type=float, default=60)
 p.add_argument("--port", type=int, default=8765)
 p.add_argument("--debug-port", type=int, default=9333)

@@ -1,7 +1,7 @@
 //! SVF in a browser canvas: the host-neutral player (`svf-player`) on wasm, a proof of portability, not a product.
 //!
 //! It plays the water-molecules item, embedded in the module, on `<canvas id="svf-canvas">`. Query string: `?t=<seconds>`
-//! shows that moment, paused; `?play=1` plays from there. It sets `window.svf_frames` to the number of frames drawn, so a
+//! shows that moment, paused; `?play=1` plays from there; `?bundle=<file.svfb>` loads that bundle (made by the `bundle` example) instead. It sets `window.svf_frames` to the number of frames drawn, so a
 //! test harness can wait for a frame, and `window.svf_error` if the graphics could not start.
 #![cfg(target_arch = "wasm32")]
 
@@ -208,30 +208,64 @@ impl ApplicationHandler for App {
     }
 }
 
+/// Fetch a bundle from `url`, relative to the page.
+async fn fetch_bundle(url: &str) -> Result<svf_core::bundle::Bundle, String> {
+    let window = web_sys::window().ok_or("no window")?;
+    let response: web_sys::Response = wasm_bindgen_futures::JsFuture::from(window.fetch_with_str(url))
+        .await
+        .map_err(|e| format!("fetch {url}: {e:?}"))?
+        .dyn_into()
+        .map_err(|_| "fetch gave no response".to_owned())?;
+    if !response.ok() {
+        return Err(format!("fetch {url}: HTTP {}", response.status()));
+    }
+    let buffer = wasm_bindgen_futures::JsFuture::from(response.array_buffer().map_err(|e| format!("{e:?}"))?)
+        .await
+        .map_err(|e| format!("{e:?}"))?;
+    svf_core::bundle::Bundle::from_bytes(&js_sys::Uint8Array::new(&buffer).to_vec()).map_err(|e| format!("{url}: {e}"))
+}
+
+async fn load_structure() -> Result<svf_core::structure::Structure, String> {
+    // `?bundle=<file.svfb>` loads an item and its files from one fetch; without it the embedded water item plays.
+    match query("bundle") {
+        Some(url) => Ok(fetch_bundle(&url).await?.compile().map_err(|e| e.to_string())?.structure),
+        None => Ok(svf_core::item::compile_str(ITEM).map_err(|e| e.to_string())?.structure),
+    }
+}
+
 /// Runs when the module loads.
 #[wasm_bindgen(start)]
 pub fn start() {
     std::panic::set_hook(Box::new(|info| {
         web_sys::console::error_1(&JsValue::from_str(&format!("SVF panicked: {info}")));
     }));
-    let structure = svf_core::item::compile_str(ITEM).expect("the embedded item compiles").structure;
-    let mut scene = StructureScene::from_structure(structure, &CameraSetup::default(), &ViewOptions::default(), None)
-        .expect("the embedded item makes a scene");
-    let t = query("t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-    scene.load_timeline(0, t).expect("the item has a timeline");
-    if let Ok(Some(camera)) = scene.timeline_camera() {
-        scene.camera = camera;
-    }
-    let shared = Rc::new(RefCell::new(Shared {
-        scene,
-        renderer: None,
-        kit: TextKit::new(),
-        pointer: PointerController::new(),
-        playing: query("play").is_some(),
-        last_ms: None,
-        frames: 0,
-    }));
-    let event_loop = EventLoop::new().expect("an event loop");
-    event_loop.set_control_flow(ControlFlow::Poll);
-    event_loop.spawn_app(App { shared, window: None });
+    wasm_bindgen_futures::spawn_local(async {
+        let structure = match load_structure().await {
+            Ok(structure) => structure,
+            Err(error) => {
+                web_sys::console::error_1(&JsValue::from_str(&format!("SVF item: {error}")));
+                publish("svf_error", &JsValue::from_str(&error));
+                return;
+            }
+        };
+        let mut scene = StructureScene::from_structure(structure, &CameraSetup::default(), &ViewOptions::default(), None)
+            .expect("the item makes a scene");
+        let t = query("t").and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+        scene.load_timeline(0, t).expect("the item has a timeline");
+        if let Ok(Some(camera)) = scene.timeline_camera() {
+            scene.camera = camera;
+        }
+        let shared = Rc::new(RefCell::new(Shared {
+            scene,
+            renderer: None,
+            kit: TextKit::new(),
+            pointer: PointerController::new(),
+            playing: query("play").is_some(),
+            last_ms: None,
+            frames: 0,
+        }));
+        let event_loop = EventLoop::new().expect("an event loop");
+        event_loop.set_control_flow(ControlFlow::Poll);
+        event_loop.spawn_app(App { shared, window: None });
+    });
 }

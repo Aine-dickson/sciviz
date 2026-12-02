@@ -89,8 +89,9 @@ with about 75% confidence that SVF produces valuable output across several subje
   Pointer input (mouse and touch) is now in `svf-player::pointer`, used by the Explorer and `apps/web-demo`; verified with real
   input in the Explorer window and in a browser (`docs/embedding.md`, "Pointer input"). Touch in the Explorer window is
   compile-checked only.
-  **Not done:** the item bundle (B3), WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
-  **Next action:** the item bundle (B3).
+  The item bundle (B3) is built too: `svf_core::bundle`, the `bundle` example, `?bundle=` in the web demo (`docs/embedding.md`, "Item bundle").
+  **Not done:** WebGL2 (the part path needs vertex storage buffers), anything on a real Android device, the Rux element.
+  **Next action:** ask the user to review C9 and decide on a PR (the branch is local, off the C8 branch); the Rux element is Rux's side.
 - **Decision (2026-12-02): WebGL2 is a planned future feature, not scheduled.** Initial clients are expected to be on mid-range
   or better devices, so the web target is WebGPU-only for now. Revisit if learners turn out to be on older phones or school
   hardware. Cost: a second part-drawing path without storage buffers (`docs/embedding.md`). Deadline pressure: no further

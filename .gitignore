@@ -8,3 +8,4 @@ Cargo.lock
 
 # Local patient/imaging datasets and exports (never commit)
 /datasets/
+apps/web-demo/*.svfb
