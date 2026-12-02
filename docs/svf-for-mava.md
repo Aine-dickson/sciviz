@@ -71,7 +71,11 @@ Explorer locks the exe). Tests: `cargo test --release --workspace` (756 pass at 
 
 ## 5. Honest limits you will meet
 
-- SVF is a **native desktop viewer today**. There is no web build, no video export and no embedding API.
+- SVF is **played by one native desktop app today** (the Explorer). There is no embedding API, no packaged "item bundle" and no
+  web or mobile host yet. Portability is promising but unproven (checked 2026-12-02, compile only, nothing run): `svf-core`
+  and `svf-render` both compile for `wasm32-unknown-unknown`; `svf-core` compiles for Android; `svf-render` does not yet on
+  Android because winit needs a `game-activity` or `native-activity` feature. The player logic (scene state, clock, input)
+  lives inside `apps/explorer` (about 3,500 lines), tied to a winit window, so it cannot be reused by another host as it stands.
 - Items are authored by editing text files and compiling; there is no editor.
 - One kit per item (circuit, chemistry, biology, circulation or matter cannot be mixed in one item).
 - Particles cannot fade or be labelled individually.
