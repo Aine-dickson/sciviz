@@ -508,7 +508,7 @@ impl CircuitKit {
             "Cell and lamp sizes are nominal LR6 (AA) and MES (E10) values, to be checked against IEC 60086-2 and a lamp datasheet.".to_owned(),
             "The knife switch is schematic. The electron path runs inside the cell, hidden by its case.".to_owned(),
         ];
-        b.out.camera = Some(ViewCamera { yaw_deg: 40.0, pitch_deg: -20.0, zoom: 1.3 });
+        b.out.camera = Some(ViewCamera { yaw_deg: 40.0, pitch_deg: -20.0, zoom: 1.3, target: None });
         Ok((Self { switches, lamps, loop_path }, b.out))
     }
 

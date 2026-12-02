@@ -240,6 +240,9 @@ pub enum ActionDocument {
         yaw_deg: f64,
         pitch_deg: f64,
         zoom: f64,
+        /// Where to look, in world coordinates. Needs the timeline's start camera to have one too.
+        #[serde(default)]
+        target: Option<[f64; 3]>,
         for_s: f64,
         #[serde(default)]
         at_s: f64,
@@ -445,6 +448,18 @@ fn lerp(a: f64, b: f64, p: f64) -> f64 {
     a * (1.0 - p) + b * p
 }
 
+/// A zoom factor changes by the same ratio each second, so a long zoom feels even (a straight line from 1 to 40
+/// would spend nearly all of its approach at the start). Exact at both ends, like [`lerp`].
+fn geometric(a: f64, b: f64, p: f64) -> f64 {
+    if p <= 0.0 {
+        a
+    } else if p >= 1.0 {
+        b
+    } else {
+        a * (b / a).powf(p)
+    }
+}
+
 impl Timeline {
     #[must_use]
     pub fn id(&self) -> &str {
@@ -480,7 +495,11 @@ impl Timeline {
             camera = Some(ViewCamera {
                 yaw_deg: lerp(from.yaw_deg, to.yaw_deg, p),
                 pitch_deg: lerp(from.pitch_deg, to.pitch_deg, p),
-                zoom: lerp(from.zoom, to.zoom, p),
+                zoom: geometric(from.zoom, to.zoom, p),
+                target: match (from.target, to.target) {
+                    (Some(a), Some(b)) => Some([lerp(a[0], b[0], p), lerp(a[1], b[1], p), lerp(a[2], b[2], p)]),
+                    _ => None,
+                },
             });
         }
 
@@ -1189,7 +1208,7 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                         });
                         length = length.max(at_s + for_s);
                     }
-                    ActionDocument::Camera { yaw_deg, pitch_deg, zoom, for_s, at_s, ease } => {
+                    ActionDocument::Camera { yaw_deg, pitch_deg, zoom, target, for_s, at_s, ease } => {
                         let mut span = timing(*at_s, *for_s)?;
                         span.ease = *ease;
                         if d.camera.is_none() {
@@ -1203,7 +1222,26 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
                                 beat.id
                             )));
                         }
-                        cameras.push((span, ViewCamera { yaw_deg: *yaw_deg, pitch_deg: *pitch_deg, zoom: *zoom }));
+                        if let Some(t) = target {
+                            if !t.iter().all(|v| v.is_finite()) {
+                                return Err(bad(format!("beat '{}': a camera target must be finite", beat.id)));
+                            }
+                            if d.camera.is_some_and(|c| c.target.is_none()) {
+                                return Err(bad(
+                                    "a Camera action with a target needs the timeline's start camera to have a target too"
+                                        .to_owned(),
+                                ));
+                            }
+                        } else if d.camera.is_some_and(|c| c.target.is_some()) {
+                            return Err(bad(format!(
+                                "beat '{}': the start camera has a target, so every Camera action needs one",
+                                beat.id
+                            )));
+                        }
+                        cameras.push((
+                            span,
+                            ViewCamera { yaw_deg: *yaw_deg, pitch_deg: *pitch_deg, zoom: *zoom, target: *target },
+                        ));
                         length = length.max(at_s + for_s);
                     }
                 }
@@ -1946,12 +1984,40 @@ mod tests {
         let t = timeline("Camera(yaw_deg: 90.0, pitch_deg: 20.0, zoom: 3.0, for_s: 2.0)");
         let at = |s: f64| t.pose_at(s).camera.unwrap();
         assert_eq!((at(0.0).yaw_deg, at(0.0).zoom), (10.0, 1.0));
-        assert_eq!((at(1.0).yaw_deg, at(1.0).zoom), (50.0, 2.0));
+        // Zoom changes by the same ratio each second (1 to 3 passes through the square root of 3), angles in a line.
+        assert_eq!(at(1.0).yaw_deg, 50.0);
+        assert!((at(1.0).zoom - 3.0_f64.sqrt()).abs() < 1e-12);
         assert_eq!((at(2.0).yaw_deg, at(2.0).zoom), (90.0, 3.0));
+        assert_eq!(at(1.0).target, None);
         // Without a start camera, a Camera action is refused.
         let no_start = ", timelines: [Timeline(id: \"t\", name: \"T\", scenes: [Scene(id: \"s\", beats: \
              [Beat(id: \"b\", actions: [Camera(yaw_deg: 1.0, pitch_deg: 1.0, zoom: 1.0, for_s: 1.0)])])])]";
         assert!(matches!(structure(no_start).unwrap_err(), StructureError::InvalidTimeline { .. }));
+    }
+
+    #[test]
+    fn a_camera_target_moves_in_a_line_and_must_be_given_on_both_sides() {
+        let with = |start: &str, action: &str| {
+            structure(&format!(
+                ", timelines: [Timeline(id: \"t\", name: \"T\", camera: Some((yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0{start})),                  scenes: [Scene(id: \"s\", beats: [Beat(id: \"b\", actions: [{action}])])])]"
+            ))
+        };
+        let go = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 16.0, target: Some((10.0, 0.0, -4.0)), for_s: 2.0)";
+        let t = with(", target: Some((0.0, 0.0, 0.0))", go).unwrap().timelines()[0].clone();
+        let at = |s: f64| t.pose_at(s).camera.unwrap();
+        assert_eq!(at(0.0).target, Some([0.0, 0.0, 0.0]));
+        assert_eq!(at(1.0).target, Some([5.0, 0.0, -2.0]));
+        assert_eq!(at(2.0).target, Some([10.0, 0.0, -4.0]));
+        assert!((at(1.0).zoom - 4.0).abs() < 1e-12);
+        // A target on one side only is refused, either way round.
+        assert!(matches!(with("", go).unwrap_err(), StructureError::InvalidTimeline { .. }));
+        let plain = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 2.0, for_s: 1.0)";
+        assert!(matches!(
+            with(", target: Some((0.0, 0.0, 0.0))", plain).unwrap_err(),
+            StructureError::InvalidTimeline { .. }
+        ));
+        let bad = "Camera(yaw_deg: 0.0, pitch_deg: 0.0, zoom: 2.0, target: Some((inf, 0.0, 0.0)), for_s: 1.0)";
+        assert!(with(", target: Some((0.0, 0.0, 0.0))", bad).is_err());
     }
 
     #[test]

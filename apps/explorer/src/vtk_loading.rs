@@ -1331,6 +1331,7 @@ VECTORS fibres double
             yaw_degrees: Some(-35.5),
             pitch_degrees: Some(12.0),
             zoom_factor: Some(2.5),
+            target: None,
         });
         assert_eq!(parsed.screenshot, Some(PathBuf::from("out/frame one.png")));
     }

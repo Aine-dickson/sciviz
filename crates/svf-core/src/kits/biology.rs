@@ -139,7 +139,7 @@ impl BiologyKit {
         let container = MeshContainer::from_bytes(&read(&tract.mesh_file)?)
             .map_err(|e| invalid(format!("'{}': {e}", tract.mesh_file)))?;
 
-        let mut build = KitBuild { units: "mm", camera: Some(ViewCamera { yaw_deg: 40.0, pitch_deg: -20.0, zoom: 1.0 }), ..KitBuild::default() };
+        let mut build = KitBuild { units: "mm", camera: Some(ViewCamera { yaw_deg: 40.0, pitch_deg: -20.0, zoom: 1.0, target: None }), ..KitBuild::default() };
         build.parts.push(group_part(id, "Digestive tract", root, "The tube food passes through, from the mouth end of the oesophagus to the rectum.", (0.8, 0.5, 0.5)));
         let mut groups: BTreeMap<&str, bool> = BTreeMap::new();
         let group_info = [

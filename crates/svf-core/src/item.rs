@@ -553,7 +553,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
     for label in &item.labels {
         actions.push(timed(0.0, label_action(names.label(label)?)));
     }
-    let camera = item.camera.or(build.camera).unwrap_or(ViewCamera { yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0 });
+    let camera = item.camera.or(build.camera).unwrap_or(ViewCamera { yaw_deg: 0.0, pitch_deg: 0.0, zoom: 1.0, target: None });
     for (n, beat) in item.story.iter().enumerate() {
         if beat.say.trim().is_empty() {
             return Err(invalid(format!("beat {} has nothing to say", n + 1)));
@@ -598,6 +598,7 @@ pub fn compile_with(item: &ItemDocument, files: FileReader<'_>) -> Result<Compil
                     yaw_deg: c.yaw_deg,
                     pitch_deg: c.pitch_deg,
                     zoom: c.zoom,
+                    target: c.target,
                     for_s: CAMERA_MOVE_S,
                     at_s: 0.0,
                     ease: Ease::Smooth,

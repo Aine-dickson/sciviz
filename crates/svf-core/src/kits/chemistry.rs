@@ -309,7 +309,7 @@ impl ChemistryKit {
         match &objects[0] {
             ChemistryObject::Reaction { id, equation } => {
                 kit.reaction = Some(build_reaction(&mut out, id, equation, root)?);
-                out.b.camera = Some(ViewCamera { yaw_deg: 45.0, pitch_deg: -27.0, zoom: 1.2 });
+                out.b.camera = Some(ViewCamera { yaw_deg: 45.0, pitch_deg: -27.0, zoom: 1.2, target: None });
                 out.b.notes = vec![
                     "Atoms are drawn as small balls (a quarter of their van der Waals radius) joined by sticks: ball and stick, not their real size.".to_owned(),
                     "This is not the reaction mechanism: real reactions go through several steps, and atoms do not move in straight lines. Only the atoms before and after are true.".to_owned(),
@@ -318,7 +318,7 @@ impl ChemistryKit {
             }
             ChemistryObject::Crystal { id, kind: CrystalKind::NaCl, edge } => {
                 kit.crystal = Some(build_crystal(&mut out, id, *edge, root)?);
-                out.b.camera = Some(ViewCamera { yaw_deg: 30.0, pitch_deg: -40.0, zoom: 1.4 });
+                out.b.camera = Some(ViewCamera { yaw_deg: 30.0, pitch_deg: -40.0, zoom: 1.4, target: None });
                 out.b.notes = vec![
                     "Ions start at their Shannon ionic radii (Na+ 1.02, Cl- 1.81 angstrom); opened up, ions and water atoms are drawn at 0.4 of their size.".to_owned(),
                     "Lattice constant 5.64 angstrom; hydration distances Na-O 2.4 and Cl-O 3.2 angstrom (to be checked against published diffraction studies).".to_owned(),
