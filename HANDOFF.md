@@ -110,6 +110,38 @@ with about 75% confidence that SVF produces valuable output across several subje
   a97df9b, local only, not pushed): `observation_data` (MS-001, D-108), `live` read at the instant shown, and
   `examples/heart-rate.md`; Prismal tests pass (391). The user allowed Claude to work in Prismal for SVF-related changes; Prismal's
   rules apply there (no AI attribution, no em dashes, register entries).
+- **Rux stress, two leaks found and fixed (2026-12-02/03; Rux commits `05d0702`, `9fe6ad9` on `build/v0.10`, local, not pushed).** Probe:
+  `C:/Users/USER/Mobile/rux-harness/svf-stream` (SVF heartbeat PNGs into an `<image>` as data URLs; or K vector curves of N points
+  as `<path>`, the way a Prismal frame would be drawn). Owner's rule: **no new Rux element** (only after a proven global need); fix
+  Rux's general paths. (1) `IMAGE_SIZES` kept every `src` whole: 10.5 MB/s at 640x400 unique pictures. (2) `converted` (list
+  conversion memo) kept a copy of every dead list of 16+ items: 10.5 MB/s at 100 curves of 200 points. Both fixed, tested, driven
+  in a release build: pictures level at about 490 MB (decoded-picture budget), 100 curves flat at about 256 MB, 20 curves flat at
+  218 MB. Rux frame profile (release, desktop, AMD iGPU): 100 curves x 200 points (20,000 points a frame) patch 6.3 + layout 1.1 +
+  scene 0.9 + gpu 8.6 ms, worst 21.9 ms, so 30 fps holds; 640x400 pictures: patch 4.2 + scene 5.9 + gpu 3.7 ms. A real Prismal
+  frame is about 1.3 KB (5 representations, 1 series), far below the curve stress. **Conclusion:** Rux can carry Prismal frames as
+  `<path>` and text now. SVF pictures can pass through `<image>` for a probe, but SVF itself renders 640x400 in 50 ms on this iGPU
+  (`apps/explorer/examples/frames_dump.rs`), so about 20 fps before Rux; a shared-texture path is still the way to full rate and
+  is a Rux feature decision (the owner's rule applies). **Not driven:** Android, the web, a phone, Mava's real `<path>` drawing of a
+  Prismal frame (Mava F11 is not built). Browser proof of the heartbeat: `docs/evidence/c11-browser-heartbeat/`, `window.svf_speed`.
+  **Uncommitted in SVF (branch `c10-heartbeat-cycle`):** `frames_dump.rs`, the web-demo speed hook and `drive.py --speed-test`,
+  this handoff, the evidence folder. Disk: C: was 100% full; cleared four `rux-harness` Android targets (22 GB); about 6 GB free.
+- **SVF frame cost profile (2026-12-03, heartbeat item, AMD iGPU, release; `frames_dump --no-encode` now prints per-stage ms).**
+  Goal set by the user: sharp at high zoom/resolution for students, and it must run on weak school computers. CPU scene eval +
+  upload are about 0.2 ms, overlay 2.6 ms: not the problem. `capture_rgba8` (offscreen probe path only) costs 28 ms at 640x400,
+  32 ms at 1080p, 101 ms at 4K. Parts: **translucent sort 11-18 ms every frame, any resolution** (315,200 translucent triangles,
+  64 ranges, already a radix sort over cached centroids, re-run on every camera change); GPU 15 ms at 640x400 rising to 66 ms at
+  4K (fill-rate); at 4K also 27 ms per-frame texture/buffer allocation and 20 ms per-pixel CPU channel swap (probe-only costs).
+  Plan, in order: (1) sort only when the eye has moved enough, and off the render thread; (2) reuse capture targets, swizzle on
+  the GPU or skip it (probe path); (3) dynamic resolution while the camera moves, full quality still frame on stop; (4) LOD for
+  the 315k-triangle translucent shell (most triangles are sub-pixel at 1080p); (5) test weighted OIT only if (1) and (4) fall short,
+  since it adds fill-rate on weak GPUs; (6) the shared-texture path into Rux is a Rux owner decision. Budgets: 60 fps at 1080p on
+  this iGPU, 30 fps at 4K, still frame within 100 ms of stopping.
+  **Step 1 done (uncommitted, `c10-heartbeat-cycle`):** `SceneRenderer::set_sort_tolerance` (default 1 % of the eye's distance
+  from its target); the part path re-sorts only when the eye or a see-through part drifted past it, or the see-through set or an
+  opacity changed (`sort_drifted`, tested). Heartbeat at 1080p, 90 frames/cycle: 25.3 ms (tolerance 0) to 22.2 ms (1 %) to
+  18.6 ms (3 %); at 1 % the frames are bit-identical to the exact sort, at 3 % at most 7/255 off. Modest, because the beating
+  heart moves a see-through part more than 1 % on most frames. Remaining 1080p cost is GPU fill plus the sort that still runs.
+  Not done: sorting off the render thread (and wasm has no threads), steps 2-6. Workspace tests pass.
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified

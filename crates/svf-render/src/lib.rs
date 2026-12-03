@@ -147,6 +147,8 @@ pub struct PartDraw {
 }
 
 /// The GPU side of the part path: the authored mesh, uploaded once, and what each frame draws of it.
+const DEFAULT_SORT_TOLERANCE: f32 = 0.01;
+
 struct PartMode {
     vertex_buffer: wgpu::Buffer,
     /// Every triangle of the authored mesh in order; opaque parts are drawn as runs of it.
@@ -168,6 +170,11 @@ struct PartMode {
     translucent_count: u32,
     particles: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     sort_pending: bool,
+    /// The set of see-through parts or an opacity changed: the order must be redone, whatever the tolerance.
+    must_sort: bool,
+    /// The eye and the see-through parts' placement (rows and opacity) at the last sort, to measure drift against.
+    sorted_eye: [f32; 3],
+    sorted_states: Vec<Option<([[f32; 4]; 3], f32)>>,
 }
 
 #[repr(C)]
@@ -435,6 +442,9 @@ pub struct SceneRenderer {
     part_translucent_pipeline: wgpu::RenderPipeline,
     /// When set, the structure is drawn by the part path instead of the whole-mesh buffers.
     part: Option<PartMode>,
+    /// How far the eye or a see-through part may drift from the last sort before the order is redone, as a fraction
+    /// of the eye's distance from its target. 0 sorts on every change; see [`Self::set_sort_tolerance`].
+    sort_tolerance: f32,
 }
 
 impl SceneRenderer {
@@ -493,6 +503,20 @@ impl SceneRenderer {
         let sorted = sort_translucent_indices(&self.cpu_vertices, &self.translucent_triangles, eye);
         self.queue
             .write_buffer(&self.translucent_index_buffer, 0, bytemuck::cast_slice(&sorted));
+    }
+
+    /// Sets how far the eye or a see-through part may drift from the last sort before the part path orders its
+    /// see-through triangles again, as a fraction of the eye's distance from its target (default 1 %). Triangles that
+    /// swap places inside that drift are nearly as far from the eye as each other, so the picture is unchanged to the
+    /// eye; the saving is a 300,000-triangle sort per frame on a slow orbit or a slow animation. `0.0` sorts on every
+    /// change. A changed set of see-through parts, or a changed opacity, always sorts.
+    pub fn set_sort_tolerance(&mut self, fraction: f32) {
+        self.sort_tolerance = if fraction.is_finite() { fraction.max(0.0) } else { DEFAULT_SORT_TOLERANCE };
+        self.sort_pending = true;
+        if let Some(part) = self.part.as_mut() {
+            part.must_sort = true;
+            part.sort_pending = true;
+        }
     }
 
     /// Whether the camera headlight shades the mesh surface.
@@ -912,6 +936,7 @@ impl SceneRenderer {
             cpu_vertices: mesh_vertices,
             translucent_triangles: index_sets.translucent_triangles,
             sort_pending: true,
+            sort_tolerance: DEFAULT_SORT_TOLERANCE,
             _depth_texture: depth_texture,
             depth_view,
             overlay,
@@ -1080,6 +1105,9 @@ impl SceneRenderer {
             translucent_count: 0,
             particles: None,
             sort_pending: true,
+            must_sort: true,
+            sorted_eye: [0.0; 3],
+            sorted_states: Vec::new(),
         });
         Ok(())
     }
@@ -1109,10 +1137,14 @@ impl SceneRenderer {
         // Sort again only when what the sort reads changed: which ranges are see-through, or how they are placed.
         let moved = translucent != part.translucent_ranges || translucent.iter().any(|&k| states[k].map(|g| (g.rows, g.opacity)) != part.states[k].map(|g| (g.rows, g.opacity)));
         let opaque: Vec<(u32, u32)> = (0..states.len()).filter(|&k| states[k].is_some() && !see_through(&states[k])).map(|k| part.ranges[k]).collect();
+        let set_changed = translucent != part.translucent_ranges || translucent.iter().any(|&k| states[k].map(|g| g.opacity) != part.states[k].map(|g| g.opacity));
         part.opaque_runs = parts::index_runs(&opaque);
         part.translucent_ranges = translucent;
         if moved {
             part.sort_pending = true;
+            if set_changed {
+                part.must_sort = true;
+            }
         }
         let mut table: Vec<parts::PartGpu> = states.iter().map(|s| s.unwrap_or(parts::PartGpu::IDENTITY)).collect();
         table.push(parts::PartGpu::IDENTITY);
@@ -1149,10 +1181,18 @@ impl SceneRenderer {
     fn sort_part_translucent(&mut self) {
         let eye = self.camera.look_at().position().to_array();
         let eye = [eye[0] as f32, eye[1] as f32, eye[2] as f32];
+        let tolerance = self.sort_tolerance;
+        let reach = (self.camera.look_at().position() - self.camera.look_at().target()).length() as f32;
         let Some(part) = self.part.as_mut() else { return };
         if !std::mem::take(&mut part.sort_pending) {
             return;
         }
+        let now: Vec<Option<([[f32; 4]; 3], f32)>> = part.states.iter().map(|s| s.map(|g| (g.rows, g.opacity[0]))).collect();
+        if !std::mem::take(&mut part.must_sort) && !sort_drifted(tolerance, reach, eye, part.sorted_eye, &part.translucent_ranges, &now, &part.sorted_states) {
+            return;
+        }
+        part.sorted_eye = eye;
+        part.sorted_states = now;
         let mut keys: Vec<f32> = Vec::new();
         let mut triangles: Vec<u32> = Vec::new();
         for &k in &part.translucent_ranges {
@@ -1772,6 +1812,28 @@ fn sort_translucent_indices(
     keyed.into_iter().flat_map(|(_, i)| triangles[i as usize]).collect()
 }
 
+/// Whether the see-through order has drifted far enough from the last sort to redo it: the eye or a see-through
+/// part's placement moved by more than `tolerance` of the eye's distance (`reach`) from its target. Rotation entries are
+/// compared against `tolerance` itself, since they scale a position that is of the order of `reach`.
+fn sort_drifted(
+    tolerance: f32,
+    reach: f32,
+    eye: [f32; 3],
+    sorted_eye: [f32; 3],
+    ranges: &[usize],
+    now: &[Option<([[f32; 4]; 3], f32)>],
+    then: &[Option<([[f32; 4]; 3], f32)>],
+) -> bool {
+    let drift = tolerance * reach;
+    (0..3).any(|a| (eye[a] - sorted_eye[a]).abs() > drift)
+        || ranges.iter().any(|&k| match (now[k], then.get(k).copied().flatten()) {
+            (Some((rows, _)), Some((before, _))) => {
+                (0..3).any(|r| (0..4).any(|c| (rows[r][c] - before[r][c]).abs() > if c == 3 { drift } else { tolerance }))
+            }
+            _ => true,
+        })
+}
+
 struct IndexSets {
     opaque_buffer: wgpu::Buffer,
     opaque_count: u32,
@@ -2345,6 +2407,24 @@ mod tests {
             v.push(vertex(0.0, 1.0, depth, alpha));
         }
         (v, (0..9).collect())
+    }
+
+    #[test]
+    fn the_see_through_order_is_redone_only_past_the_drift_tolerance() {
+        let id = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let placed = |dx: f32, scale: f32| Some(([[scale, 0.0, 0.0, dx], [0.0, scale, 0.0, 0.0], [0.0, 0.0, scale, 0.0]], 0.5));
+        let then = vec![Some((id, 0.5))];
+        let drifted = |tol: f32, eye: [f32; 3], now: Option<([[f32; 4]; 3], f32)>| sort_drifted(tol, 10.0, eye, [0.0, 0.0, 10.0], &[0], &[now], &then);
+        let same = placed(0.0, 1.0);
+        assert!(!drifted(0.01, [0.0, 0.0, 10.0], same), "nothing moved");
+        assert!(!drifted(0.01, [0.05, 0.0, 10.0], same), "eye moved 0.5 % of the distance");
+        assert!(drifted(0.01, [0.2, 0.0, 10.0], same), "eye moved 2 % of the distance");
+        assert!(!drifted(0.01, [0.0, 0.0, 10.0], placed(0.05, 1.0)), "part moved 0.5 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], placed(0.2, 1.0)), "part moved 2 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], placed(0.0, 1.05)), "part scaled by 5 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], None), "a part that was see-through is gone");
+        assert!(drifted(0.0, [0.0, 0.0, 10.001], same), "tolerance 0 sorts on any move");
+        assert!(!drifted(0.0, [0.0, 0.0, 10.0], same), "tolerance 0 still skips when nothing moved");
     }
 
     #[test]
