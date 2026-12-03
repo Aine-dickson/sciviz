@@ -164,6 +164,9 @@ with about 75% confidence that SVF produces valuable output across several subje
   the sort of a moving picture to one per 100 ms (exact again the moment it stops), keeps it only if it helped by 10 %, lifts it
   first when the load drops. Orbit with the governor and `SVF_TARGET_FPS=120`: **124.7 fps, median 6.3 ms, 95th 20.4 ms, scale
   stayed 1.0** (was 45 fps). 797 tests pass; browser `drive_input.py` passes.
+  **Exact at rest:** `SceneRenderer::set_sort_exact` / `Governor::picture_settled`: once the picture has stood still for 150 ms
+  the sort ignores the 1 % drift tolerance, so a stopped picture has the exact order. Every trade-off now self-corrects within
+  about 150 ms of stopping (user's criterion: not permanent, under a second).
   **Not tested on a weak machine; only simulated (`SVF_TARGET_FPS`).** Remaining options, not needed on this machine: sort off
   the render thread (native only), LOD for the 315k shell (content decision), order-independent transparency (changes the look;
   owner's decision), MSAA for the still frame, the capture-path fixes (target reuse, GPU swizzle) and the Rux shared texture

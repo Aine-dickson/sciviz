@@ -212,6 +212,7 @@ impl ApplicationHandler for App {
                 let scale = s.governor.frame(now, moved || s.playing);
                 renderer.set_render_scale(scale);
                 renderer.set_sort_allowed(s.governor.sort_allowed());
+                renderer.set_sort_exact(s.governor.picture_settled());
                 publish("svf_scale", &JsValue::from_f64(f64::from(renderer.render_scale())));
                 let size = window.inner_size();
                 refresh_overlay(&s.scene, renderer, &mut s.kit, [size.width, size.height]);

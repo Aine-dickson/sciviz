@@ -454,6 +454,8 @@ pub struct SceneRenderer {
     render_scale: f32,
     /// Whether the next frame may order its see-through triangles; see [`Self::set_sort_allowed`].
     sort_allowed: bool,
+    /// The next frame's sort ignores the drift tolerance; see [`Self::set_sort_exact`].
+    sort_exact: bool,
     upscaler: upscale::Upscaler,
     /// The texture the scaled scene is drawn into, made when first needed and again after a resize.
     scale_target: Option<upscale::ScaleTarget>,
@@ -546,6 +548,13 @@ impl SceneRenderer {
     /// order stays due, so the first frame that is allowed to sort does. A screenshot always sorts.
     pub fn set_sort_allowed(&mut self, allowed: bool) {
         self.sort_allowed = allowed;
+    }
+
+    /// Makes the next frames' sort ignore the drift tolerance (default false): any change since the last sort redoes it.
+    /// A host sets this for a picture that stands still, so what a student studies has the exact order, not one up to the
+    /// tolerance stale. Nothing is sorted if nothing changed.
+    pub fn set_sort_exact(&mut self, exact: bool) {
+        self.sort_exact = exact;
     }
 
     /// The scale set by [`Self::set_render_scale`].
@@ -975,6 +984,7 @@ impl SceneRenderer {
             sort_tolerance: DEFAULT_SORT_TOLERANCE,
             render_scale: 1.0,
             sort_allowed: true,
+            sort_exact: false,
             upscaler,
             scale_target: None,
             _depth_texture: depth_texture,
@@ -1233,7 +1243,7 @@ impl SceneRenderer {
     fn sort_part_translucent(&mut self, allowed: bool) {
         let eye = self.camera.look_at().position().to_array();
         let eye = [eye[0] as f32, eye[1] as f32, eye[2] as f32];
-        let tolerance = self.sort_tolerance;
+        let tolerance = if self.sort_exact { 0.0 } else { self.sort_tolerance };
         let reach = (self.camera.look_at().position() - self.camera.look_at().target()).length() as f32;
         let Some(part) = self.part.as_mut() else { return };
         if !allowed || !std::mem::take(&mut part.sort_pending) {

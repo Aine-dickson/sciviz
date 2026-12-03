@@ -70,6 +70,8 @@ pub struct Governor {
     last_sort_ms: Option<f64>,
     /// Whether the frame last handed out may sort.
     sort_now: bool,
+    /// Whether the frame last handed out was of a picture that is not moving.
+    still: bool,
 }
 
 impl Governor {
@@ -92,6 +94,7 @@ impl Governor {
             throttled: false,
             last_sort_ms: None,
             sort_now: true,
+            still: true,
         }
     }
 
@@ -118,6 +121,7 @@ impl Governor {
             let settled = self.last_moving_ms.is_none_or(|last| now_ms - last >= SETTLE_MS);
             self.drawn = if settled { 1.0 } else { self.moving_scale() };
             self.sort_now = true;
+            self.still = settled;
             return self.drawn;
         }
         // A gap since the last moving frame is a pause between gestures, not a slow frame.
@@ -140,6 +144,7 @@ impl Governor {
             self.adapt();
         }
         self.drawn = self.moving_scale();
+        self.still = false;
         self.sort_now = !self.throttled || self.last_sort_ms.is_none_or(|last| now_ms - last >= SORT_INTERVAL_MS);
         if self.sort_now {
             self.last_sort_ms = Some(now_ms);
@@ -152,6 +157,12 @@ impl Governor {
     #[must_use]
     pub const fn sort_allowed(&self) -> bool {
         self.sort_now
+    }
+
+    /// Whether the frame just returned by [`Self::frame`] is of a picture that stands still, so its order should be exact.
+    #[must_use]
+    pub const fn picture_settled(&self) -> bool {
+        self.still
     }
 
     /// Whether the sort is being throttled while the picture moves.
@@ -440,6 +451,13 @@ mod tests {
             g.frame(clock + 1.0 + f64::from(k), false);
             assert!(g.sort_allowed());
         }
+        // A brief pause mid-gesture is not yet "still"; after the settle delay the order should be exact.
+        g.frame(clock + SETTLE_MS - 1.0, false);
+        assert!(!g.picture_settled());
+        g.frame(clock + SETTLE_MS, false);
+        assert!(g.picture_settled());
+        g.frame(clock + SETTLE_MS + 5.0, true);
+        assert!(!g.picture_settled(), "moving again");
     }
 
     #[test]
