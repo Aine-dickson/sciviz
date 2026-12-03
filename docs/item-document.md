@@ -81,6 +81,13 @@ Fields of a beat (all but `say` are optional):
 **Timing (convention rule 6).** A beat lasts `max(3 s, words / 2.5 per second, the longest verb + 1 s)`, rounded up to 0.5 s.
 `hold_s` replaces this. The compiler, not the author, writes every `for_s` and `at_s`.
 
+**Repeating items (C10).** An item with `repeats: true` is one cycle: its story's last picture equals its first, and a host may
+play it again and again, at any speed, by passing any time to `StructureScene::set_cycle_time` (the time is taken modulo the
+cycle and kept 0.01 s inside its ends, `Timeline::wrap_cycle_time`). The compiled timeline carries `repeats: true`. The
+kit, not the compiler, makes the cycle close; the heartbeat item's test checks that the last picture equals the first.
+The one kit verb so far is the circulation kit's `Heartbeat` (`CARDIAC_CYCLE_S` = 3 s, so give the beat `hold_s: Some(3.0)`).
+Design and the Prismal side: `docs/svf-prismal-integration.md`.
+
 **Objects.** `objects` holds one enum, `Object`, with a variant for each kit object: `Cell`, `Switch`, `Lamp` and `Loop` for
 the circuit, `Reaction` and `Crystal` for chemistry (C4), and `Tract` for biology (C5). An object's `id` follows rule 1
 (lowercase, hyphens, no dots).

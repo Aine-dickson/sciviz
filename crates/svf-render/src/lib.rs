@@ -11,8 +11,10 @@ use bytemuck::{Pod, Zeroable};
 
 pub use wgpu;
 pub mod overlay;
+pub mod pace;
 mod overlay_gpu;
 mod parts;
+mod upscale;
 use svf_core::{
     boundary_axial_glyphs::BoundaryAxialGlyphSet3,
     camera::{Camera3, LookAtCamera, PerspectiveProjection, Projection3},
@@ -147,12 +149,17 @@ pub struct PartDraw {
 }
 
 /// The GPU side of the part path: the authored mesh, uploaded once, and what each frame draws of it.
+const DEFAULT_SORT_TOLERANCE: f32 = 0.01;
+
 struct PartMode {
     vertex_buffer: wgpu::Buffer,
     /// Every triangle of the authored mesh in order; opaque parts are drawn as runs of it.
     index_buffer: wgpu::Buffer,
     /// The same indices on the CPU, to build the sorted see-through list.
-    indices: Vec<u32>,
+    indices: Vec<[u32; 3]>,
+    /// What the see-through sort reuses each frame, and the sorted triangles it leaves for the upload.
+    sort_scratch: parts::SortScratch,
+    sorted: Vec<[u32; 3]>,
     /// `(first triangle, triangle count)` of each range.
     ranges: Vec<(u32, u32)>,
     /// Each triangle's centroid in the authored mesh.
@@ -168,6 +175,11 @@ struct PartMode {
     translucent_count: u32,
     particles: Option<(wgpu::Buffer, wgpu::Buffer, u32)>,
     sort_pending: bool,
+    /// The set of see-through parts or an opacity changed: the order must be redone, whatever the tolerance.
+    must_sort: bool,
+    /// The eye and the see-through parts' placement (rows and opacity) at the last sort, to measure drift against.
+    sorted_eye: [f32; 3],
+    sorted_states: Vec<Option<([[f32; 4]; 3], f32)>>,
 }
 
 #[repr(C)]
@@ -435,6 +447,18 @@ pub struct SceneRenderer {
     part_translucent_pipeline: wgpu::RenderPipeline,
     /// When set, the structure is drawn by the part path instead of the whole-mesh buffers.
     part: Option<PartMode>,
+    /// How far the eye or a see-through part may drift from the last sort before the order is redone, as a fraction
+    /// of the eye's distance from its target. 0 sorts on every change; see [`Self::set_sort_tolerance`].
+    sort_tolerance: f32,
+    /// The fraction of the frame the scene is drawn at before it is enlarged; 1.0 draws the frame directly.
+    render_scale: f32,
+    /// Whether the next frame may order its see-through triangles; see [`Self::set_sort_allowed`].
+    sort_allowed: bool,
+    /// The next frame's sort ignores the drift tolerance; see [`Self::set_sort_exact`].
+    sort_exact: bool,
+    upscaler: upscale::Upscaler,
+    /// The texture the scaled scene is drawn into, made when first needed and again after a resize.
+    scale_target: Option<upscale::ScaleTarget>,
 }
 
 impl SceneRenderer {
@@ -493,6 +517,50 @@ impl SceneRenderer {
         let sorted = sort_translucent_indices(&self.cpu_vertices, &self.translucent_triangles, eye);
         self.queue
             .write_buffer(&self.translucent_index_buffer, 0, bytemuck::cast_slice(&sorted));
+    }
+
+    /// Sets how far the eye or a see-through part may drift from the last sort before the part path orders its
+    /// see-through triangles again, as a fraction of the eye's distance from its target (default 1 %). Triangles that
+    /// swap places inside that drift are nearly as far from the eye as each other, so the picture is unchanged to the
+    /// eye; the saving is a 300,000-triangle sort per frame on a slow orbit or a slow animation. `0.0` sorts on every
+    /// change. A changed set of see-through parts, or a changed opacity, always sorts.
+    pub fn set_sort_tolerance(&mut self, fraction: f32) {
+        self.sort_tolerance = if fraction.is_finite() { fraction.max(0.0) } else { DEFAULT_SORT_TOLERANCE };
+        self.sort_pending = true;
+        if let Some(part) = self.part.as_mut() {
+            part.must_sort = true;
+            part.sort_pending = true;
+        }
+    }
+
+    /// Draws the scene at `scale` of the frame's size (0.25 to 1.0) and enlarges it, while the overlay (labels, key,
+    /// caption) stays at full size. For a computer too slow to draw every pixel of a moving picture; `pace::Governor`
+    /// chooses the scale, and a host sets 1.0 for the frame it draws once the picture stands still. At 1.0 nothing
+    /// changes: the scene is drawn straight into the frame. The enlarging texture is kept once made (one frame-sized
+    /// colour texture), and made again after a resize.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = if scale.is_finite() { scale.clamp(0.25, 1.0) } else { 1.0 };
+    }
+
+    /// Whether the next frame may order its see-through triangles (default true). A host short of time says false for
+    /// the frames of a moving picture (`pace::Governor::sort_allowed`): the frame is drawn with the order of the last
+    /// sort, which is a little stale and errs only among triangles nearly as far from the eye as each other, and the
+    /// order stays due, so the first frame that is allowed to sort does. A screenshot always sorts.
+    pub fn set_sort_allowed(&mut self, allowed: bool) {
+        self.sort_allowed = allowed;
+    }
+
+    /// Makes the next frames' sort ignore the drift tolerance (default false): any change since the last sort redoes it.
+    /// A host sets this for a picture that stands still, so what a student studies has the exact order, not one up to the
+    /// tolerance stale. Nothing is sorted if nothing changed.
+    pub fn set_sort_exact(&mut self, exact: bool) {
+        self.sort_exact = exact;
+    }
+
+    /// The scale set by [`Self::set_render_scale`].
+    #[must_use]
+    pub const fn render_scale(&self) -> f32 {
+        self.render_scale
     }
 
     /// Whether the camera headlight shades the mesh surface.
@@ -886,6 +954,7 @@ impl SceneRenderer {
             tracing_adapter_info(adapter);
         }
         let overlay = overlay_gpu::OverlayRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let upscaler = upscale::Upscaler::new(&device, config.format);
 
         let renderer = Self {
             target,
@@ -912,6 +981,12 @@ impl SceneRenderer {
             cpu_vertices: mesh_vertices,
             translucent_triangles: index_sets.translucent_triangles,
             sort_pending: true,
+            sort_tolerance: DEFAULT_SORT_TOLERANCE,
+            render_scale: 1.0,
+            sort_allowed: true,
+            sort_exact: false,
+            upscaler,
+            scale_target: None,
             _depth_texture: depth_texture,
             depth_view,
             overlay,
@@ -1068,7 +1143,9 @@ impl SceneRenderer {
         self.part = Some(PartMode {
             vertex_buffer,
             index_buffer,
-            indices: smooth_indices,
+            indices: smooth_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+            sort_scratch: parts::SortScratch::default(),
+            sorted: Vec::new(),
             states: vec![None; ranges.len()],
             ranges,
             centroids,
@@ -1080,6 +1157,9 @@ impl SceneRenderer {
             translucent_count: 0,
             particles: None,
             sort_pending: true,
+            must_sort: true,
+            sorted_eye: [0.0; 3],
+            sorted_states: Vec::new(),
         });
         Ok(())
     }
@@ -1109,10 +1189,14 @@ impl SceneRenderer {
         // Sort again only when what the sort reads changed: which ranges are see-through, or how they are placed.
         let moved = translucent != part.translucent_ranges || translucent.iter().any(|&k| states[k].map(|g| (g.rows, g.opacity)) != part.states[k].map(|g| (g.rows, g.opacity)));
         let opaque: Vec<(u32, u32)> = (0..states.len()).filter(|&k| states[k].is_some() && !see_through(&states[k])).map(|k| part.ranges[k]).collect();
+        let set_changed = translucent != part.translucent_ranges || translucent.iter().any(|&k| states[k].map(|g| g.opacity) != part.states[k].map(|g| g.opacity));
         part.opaque_runs = parts::index_runs(&opaque);
         part.translucent_ranges = translucent;
         if moved {
             part.sort_pending = true;
+            if set_changed {
+                part.must_sort = true;
+            }
         }
         let mut table: Vec<parts::PartGpu> = states.iter().map(|s| s.unwrap_or(parts::PartGpu::IDENTITY)).collect();
         table.push(parts::PartGpu::IDENTITY);
@@ -1145,40 +1229,43 @@ impl SceneRenderer {
         Ok(())
     }
 
+    /// Order the see-through triangles for a frame, unless the host has not allowed it (the order then stays due).
+    fn sort_for_draw(&mut self, allowed: bool) {
+        if self.part.is_some() {
+            self.sort_pending = false;
+        } else if allowed && std::mem::take(&mut self.sort_pending) {
+            self.sort_translucent();
+        }
+        self.sort_part_translucent(allowed);
+    }
+
     /// Order the part path's see-through triangles farthest from the eye first, if anything they depend on changed.
-    fn sort_part_translucent(&mut self) {
+    fn sort_part_translucent(&mut self, allowed: bool) {
         let eye = self.camera.look_at().position().to_array();
         let eye = [eye[0] as f32, eye[1] as f32, eye[2] as f32];
+        let tolerance = if self.sort_exact { 0.0 } else { self.sort_tolerance };
+        let reach = (self.camera.look_at().position() - self.camera.look_at().target()).length() as f32;
         let Some(part) = self.part.as_mut() else { return };
-        if !std::mem::take(&mut part.sort_pending) {
+        if !allowed || !std::mem::take(&mut part.sort_pending) {
             return;
         }
-        let mut keys: Vec<f32> = Vec::new();
-        let mut triangles: Vec<u32> = Vec::new();
+        let now: Vec<Option<([[f32; 4]; 3], f32)>> = part.states.iter().map(|s| s.map(|g| (g.rows, g.opacity[0]))).collect();
+        if !std::mem::take(&mut part.must_sort) && !sort_drifted(tolerance, reach, eye, part.sorted_eye, &part.translucent_ranges, &now, &part.sorted_states) {
+            return;
+        }
+        part.sorted_eye = eye;
+        part.sorted_states = now;
+        let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(part.translucent_ranges.len());
+        let mut rows: Vec<[[f32; 4]; 3]> = Vec::with_capacity(part.translucent_ranges.len());
         for &k in &part.translucent_ranges {
             let Some(state) = part.states[k] else { continue };
-            let (first, count) = part.ranges[k];
-            let m = state.rows;
-            for t in first..first + count {
-                let c = part.centroids[t as usize];
-                let mut d = 0.0f32;
-                for axis in 0..3 {
-                    let w = m[axis][0] * c[0] + m[axis][1] * c[1] + m[axis][2] * c[2] + m[axis][3];
-                    d += (w - eye[axis]) * (w - eye[axis]);
-                }
-                keys.push(d);
-                triangles.push(t);
-            }
+            ranges.push(part.ranges[k]);
+            rows.push(state.rows);
         }
-        let order = parts::far_first(&keys);
-        let mut sorted: Vec<u32> = Vec::with_capacity(order.len() * 3);
-        for i in order {
-            let t = triangles[i as usize] as usize;
-            sorted.extend_from_slice(&part.indices[t * 3..t * 3 + 3]);
-        }
-        part.translucent_count = sorted.len() as u32;
-        if !sorted.is_empty() {
-            self.queue.write_buffer(&part.translucent_buffer, 0, bytemuck::cast_slice(&sorted));
+        parts::order_translucent(&mut part.sort_scratch, &ranges, &rows, &part.centroids, &part.indices, eye, &mut part.sorted);
+        part.translucent_count = (part.sorted.len() * 3) as u32;
+        if !part.sorted.is_empty() {
+            self.queue.write_buffer(&part.translucent_buffer, 0, bytemuck::cast_slice(&part.sorted));
         }
     }
 
@@ -1220,6 +1307,7 @@ impl SceneRenderer {
                 *texture = offscreen_texture(&self.device, width, height, self.config.format);
             }
         }
+        self.scale_target = None;
         let (depth_texture, depth_view) =
             create_depth_target(&self.device, width, height);
         self._depth_texture = depth_texture;
@@ -1229,10 +1317,8 @@ impl SceneRenderer {
 
     /// Draw the reference grid and axes, then present the frame.
     pub fn render(&mut self) -> Result<(), RenderError> {
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(self.sort_allowed);
+        self.prepare_scale_target();
         match &self.target {
             #[cfg(feature = "winit")]
             Target::Window { surface, window, srgb_view, .. } => {
@@ -1264,10 +1350,8 @@ impl SceneRenderer {
     /// Draw the scene into a texture view the **host** owns (any size equal to the renderer's, in the renderer's colour
     /// format). For a host that already composes its own frame.
     pub fn render_into(&mut self, view: &wgpu::TextureView) {
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(self.sort_allowed);
+        self.prepare_scale_target();
         self.draw_to(view);
     }
 
@@ -1291,17 +1375,63 @@ impl SceneRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("svf-reference-frame-encoder"),
         });
-        self.encode_scene(&mut encoder, view, &self.depth_view);
+        self.encode_frame(&mut encoder, view, &self.depth_view, self.scale_target.as_ref());
         self.queue.submit([encoder.finish()]);
     }
 
-    /// Record the scene pass into `encoder`. Shared by the window frame and
-    /// the offscreen capture, so both draw exactly the same thing.
+    /// Make the enlarging texture if the scale needs it and the frame has a new size.
+    fn prepare_scale_target(&mut self) {
+        let size = [self.config.width, self.config.height];
+        if self.render_scale < 1.0 && self.scale_target.as_ref().is_none_or(|target| target.size != size) {
+            self.scale_target = Some(self.upscaler.target(&self.device, self.config.format, size));
+        }
+    }
+
+    /// One frame into `final_view`: straight, or, at a scale below 1.0 with a `scale_target` of the frame's size, the
+    /// scene at that fraction of the size, enlarged, then the overlay at full size on top.
+    fn encode_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        final_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        scale_target: Option<&upscale::ScaleTarget>,
+    ) {
+        let Some(target) = scale_target.filter(|_| self.render_scale < 1.0) else {
+            self.encode_scene(encoder, final_view, depth_view, None);
+            return;
+        };
+        let picture = upscale::scaled_size(target.size, self.render_scale);
+        self.encode_scene(encoder, &target.view, depth_view, Some(picture));
+        self.upscaler.encode(&self.queue, encoder, target, picture, final_view);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("svf-overlay-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: final_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.overlay.draw(&mut pass);
+    }
+
+    /// Record the scene pass into `encoder`. Shared by the window frame and the offscreen capture, so both draw exactly
+    /// the same thing. With `picture` (a size in pixels) the scene is drawn into that top-left part of the target and
+    /// the overlay is left out, for the scaled path, which draws it after enlarging.
     fn encode_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
+        picture: Option<[u32; 2]>,
     ) {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1332,6 +1462,10 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some([width, height]) = picture {
+                pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, width, height);
+            }
 
             // Draw opaque mesh first so it establishes depth. Reference lines
             // follow with depth testing but without writing depth, allowing
@@ -1390,7 +1524,9 @@ impl SceneRenderer {
             }
 
             // The 2D overlay over everything, with no depth test.
-            self.overlay.draw(&mut pass);
+            if picture.is_none() {
+                self.overlay.draw(&mut pass);
+            }
         }
     }
 
@@ -1410,10 +1546,7 @@ impl SceneRenderer {
                 "capture size {width}x{height} exceeds the GPU texture limit {limit}"
             )));
         }
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(true);
         let swap_channels = match self.config.format {
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,
@@ -1454,7 +1587,8 @@ impl SceneRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("svf-capture-encoder"),
         });
-        self.encode_scene(&mut encoder, &color_view, &depth_view);
+        let scale_target = (self.render_scale < 1.0).then(|| self.upscaler.target(&self.device, self.config.format, [width, height]));
+        self.encode_frame(&mut encoder, &color_view, &depth_view, scale_target.as_ref());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &color_texture,
@@ -1770,6 +1904,28 @@ fn sort_translucent_indices(
     let mut keyed: Vec<(f32, u32)> = triangles.iter().enumerate().map(|(i, t)| (distance(t), i as u32)).collect();
     keyed.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     keyed.into_iter().flat_map(|(_, i)| triangles[i as usize]).collect()
+}
+
+/// Whether the see-through order has drifted far enough from the last sort to redo it: the eye or a see-through
+/// part's placement moved by more than `tolerance` of the eye's distance (`reach`) from its target. Rotation entries are
+/// compared against `tolerance` itself, since they scale a position that is of the order of `reach`.
+fn sort_drifted(
+    tolerance: f32,
+    reach: f32,
+    eye: [f32; 3],
+    sorted_eye: [f32; 3],
+    ranges: &[usize],
+    now: &[Option<([[f32; 4]; 3], f32)>],
+    then: &[Option<([[f32; 4]; 3], f32)>],
+) -> bool {
+    let drift = tolerance * reach;
+    (0..3).any(|a| (eye[a] - sorted_eye[a]).abs() > drift)
+        || ranges.iter().any(|&k| match (now[k], then.get(k).copied().flatten()) {
+            (Some((rows, _)), Some((before, _))) => {
+                (0..3).any(|r| (0..4).any(|c| (rows[r][c] - before[r][c]).abs() > if c == 3 { drift } else { tolerance }))
+            }
+            _ => true,
+        })
 }
 
 struct IndexSets {
@@ -2345,6 +2501,24 @@ mod tests {
             v.push(vertex(0.0, 1.0, depth, alpha));
         }
         (v, (0..9).collect())
+    }
+
+    #[test]
+    fn the_see_through_order_is_redone_only_past_the_drift_tolerance() {
+        let id = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+        let placed = |dx: f32, scale: f32| Some(([[scale, 0.0, 0.0, dx], [0.0, scale, 0.0, 0.0], [0.0, 0.0, scale, 0.0]], 0.5));
+        let then = vec![Some((id, 0.5))];
+        let drifted = |tol: f32, eye: [f32; 3], now: Option<([[f32; 4]; 3], f32)>| sort_drifted(tol, 10.0, eye, [0.0, 0.0, 10.0], &[0], &[now], &then);
+        let same = placed(0.0, 1.0);
+        assert!(!drifted(0.01, [0.0, 0.0, 10.0], same), "nothing moved");
+        assert!(!drifted(0.01, [0.05, 0.0, 10.0], same), "eye moved 0.5 % of the distance");
+        assert!(drifted(0.01, [0.2, 0.0, 10.0], same), "eye moved 2 % of the distance");
+        assert!(!drifted(0.01, [0.0, 0.0, 10.0], placed(0.05, 1.0)), "part moved 0.5 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], placed(0.2, 1.0)), "part moved 2 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], placed(0.0, 1.05)), "part scaled by 5 %");
+        assert!(drifted(0.01, [0.0, 0.0, 10.0], None), "a part that was see-through is gone");
+        assert!(drifted(0.0, [0.0, 0.0, 10.001], same), "tolerance 0 sorts on any move");
+        assert!(!drifted(0.0, [0.0, 0.0, 10.0], same), "tolerance 0 still skips when nothing moved");
     }
 
     #[test]

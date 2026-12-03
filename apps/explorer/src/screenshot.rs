@@ -55,6 +55,8 @@ pub fn encode_png<W: Write>(image: &CapturedImage, writer: W) -> Result<(), Stri
 
 /// Render one frame, write it to `path`, and return its dimensions.
 pub fn capture_to_png(renderer: &mut SceneRenderer, path: &Path) -> Result<(u32, u32), String> {
+    // A screenshot is always the full picture, whatever scale the frame pacing last chose.
+    renderer.set_render_scale(1.0);
     let image = renderer
         .capture_rgba8(CAPTURE_WIDTH, CAPTURE_HEIGHT)
         .map_err(|error| format!("could not capture '{}': {error}", path.display()))?;

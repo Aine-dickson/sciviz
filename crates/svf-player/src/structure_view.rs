@@ -579,6 +579,20 @@ impl StructureScene {
         self.time
     }
 
+    /// True when the loaded timeline is a cycle that a host plays again and again (`TimelineDocument::repeats`).
+    pub fn repeats(&self) -> bool {
+        self.timeline.is_some_and(|i| self.structure.timelines()[i].repeats())
+    }
+
+    /// Show the picture for host time `t` of a repeating timeline: `t` is taken modulo the cycle, so a host can pass
+    /// any time (for example the beats a model has counted, times the cycle's length). On a timeline that does not
+    /// repeat it clamps to the timeline, as `set_time` does. Needs a loaded timeline.
+    pub fn set_cycle_time(&mut self, t: f64) -> Result<(), String> {
+        let index = self.timeline.ok_or("no timeline is loaded; press Space")?;
+        let wrapped = self.structure.timelines()[index].wrap_cycle_time(t);
+        self.refresh(self.isolated, self.peeled, self.section, self.shown.clone(), self.view, wrapped)
+    }
+
     /// Move to time `t` (clamped to the timeline); needs a loaded timeline.
     pub fn set_time(&mut self, t: f64) -> Result<(), String> {
         let duration = self.duration().ok_or("no timeline is loaded; press Space")?;
@@ -1025,6 +1039,30 @@ mod tests {
     fn scene() -> StructureScene {
         let structure = Structure::from_ron_str(STEM).unwrap();
         StructureScene::from_structure(structure, &CameraSetup::default(), &ViewOptions::default(), None).unwrap()
+    }
+
+    #[test]
+    fn a_repeating_timeline_wraps_any_host_time_and_a_plain_one_clamps() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/items/heartbeat.item.ron");
+        let config = parse_structure_args(&args(&["x", "--structure", path, "--timeline", "story"])).unwrap().unwrap();
+        let mut beating = StructureScene::load(&config).expect("the heartbeat item loads");
+        assert!(beating.repeats());
+        let cycle = beating.duration().unwrap();
+        // The beats a model has counted, times the cycle: 7.5 s into a 3 s cycle is 1.5 s.
+        beating.set_cycle_time(7.5).unwrap();
+        assert!((beating.time() - (7.5 - 2.0 * cycle)).abs() < 1e-9, "time {}", beating.time());
+        let once = beating.pose().unwrap();
+        beating.set_cycle_time(7.5 + 5.0 * cycle).unwrap();
+        assert_eq!(beating.pose().unwrap(), Pose { time: beating.time(), ..once }, "the same phase shows the same picture");
+        beating.set_cycle_time(4.0 * cycle).unwrap();
+        assert!(beating.time() > 0.0 && beating.time() < cycle, "a whole number of cycles stays inside the cycle: {}", beating.time());
+        // The stem's timeline does not repeat: the same call behaves as set_time does.
+        let mut plain = scene();
+        plain.load_timeline(0, 0.0).unwrap();
+        assert!(!plain.repeats());
+        let end = plain.duration().unwrap();
+        plain.set_cycle_time(end + 50.0).unwrap();
+        assert!((plain.time() - end).abs() < 1e-12);
     }
 
     #[test]

@@ -23,6 +23,8 @@ use crate::structure_particles::{
     Box3, Flow, FlowSpec, MoleculeDocument, MoleculeShape, ParticleGroup, ShapeDocument, Spread, SpreadSpec,
 };
 
+/// How far inside a cycle's ends the wrapped time is kept, in seconds.
+pub const CYCLE_EDGE_S: f64 = 0.01;
 const EPS: f64 = 1e-9;
 
 /// How a timed action moves from its start to its end.
@@ -296,6 +298,10 @@ pub struct TimelineDocument {
     /// The camera at time 0. Required when the timeline has `Camera` actions.
     #[serde(default)]
     pub camera: Option<ViewCamera>,
+    /// The timeline is one cycle that a host may play again and again: its end state must equal its start state
+    /// (`docs/svf-prismal-integration.md`). A host that wants a cycle at any speed draws `wrap_cycle_time(t)`.
+    #[serde(default)]
+    pub repeats: bool,
     pub scenes: Vec<SceneDocument>,
 }
 
@@ -373,6 +379,7 @@ pub struct Timeline {
     id: String,
     name: String,
     duration: f64,
+    repeats: bool,
     beats: Vec<BeatSpan>,
     tracks: Vec<PartTrack>,
     start_camera: Option<ViewCamera>,
@@ -486,6 +493,22 @@ impl Timeline {
     #[must_use]
     pub const fn duration(&self) -> f64 {
         self.duration
+    }
+    /// True when the timeline is a cycle that a host plays again and again.
+    #[must_use]
+    pub const fn repeats(&self) -> bool {
+        self.repeats
+    }
+    /// The time within the cycle that shows the picture at host time `t`: `t` taken modulo the duration, kept off the
+    /// two ends so that no frame shows an end-of-timeline edge (a caption ends at its end, a rest state settles just
+    /// after the start). A timeline that does not repeat clamps `t` to its duration instead.
+    #[must_use]
+    pub fn wrap_cycle_time(&self, t: f64) -> f64 {
+        let t = if t.is_nan() { 0.0 } else { t };
+        if !self.repeats {
+            return t.clamp(0.0, self.duration);
+        }
+        t.rem_euclid(self.duration).clamp(CYCLE_EDGE_S, self.duration - CYCLE_EDGE_S)
     }
     /// Every beat in play order with its start and end time, for stepping.
     #[must_use]
@@ -1362,6 +1385,7 @@ fn compile(d: &TimelineDocument, parts: &[Part], by_id: &HashMap<&str, usize>) -
         id: d.id.clone(),
         name: d.name.clone(),
         duration: clock.max(reach),
+        repeats: d.repeats,
         beats,
         tracks,
         start_camera: d.camera,
