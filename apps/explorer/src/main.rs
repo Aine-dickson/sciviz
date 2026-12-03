@@ -1158,6 +1158,7 @@ impl ApplicationHandler for Explorer {
                     let moved = self.last_camera.replace(camera).is_some_and(|last| last != camera);
                     let scale = self.fixed_scale.unwrap_or_else(|| self.governor.frame(self.started.elapsed().as_secs_f64() * 1000.0, moved || playing));
                     renderer.set_render_scale(scale);
+                    renderer.set_sort_allowed(self.fixed_scale.is_some() || self.governor.sort_allowed());
                     scale_used = renderer.render_scale();
                     if let Err(error) = renderer.render() {
                         eprintln!("Render failed: {error}");

@@ -77,6 +77,7 @@ pub(crate) fn index_runs(ranges: &[(u32, u32)]) -> Vec<(u32, u32)> {
 /// given order: the same order as sorting by key, largest first, then by position. A stable radix sort on the keys'
 /// bits (finite keys of zero or more order as their bits do), so it costs a few passes over the list, not a
 /// comparison sort.
+#[cfg(test)]
 pub(crate) fn far_first(keys: &[f32]) -> Vec<u32> {
     let n = keys.len();
     // Largest first: sort the complement of the bits ascending.
@@ -103,6 +104,77 @@ pub(crate) fn far_first(keys: &[f32]) -> Vec<u32> {
         std::mem::swap(&mut order, &mut scratch);
     }
     order
+}
+
+/// Buffers the see-through sort reuses from one frame to the next, so a sort allocates nothing once warm.
+#[derive(Default)]
+pub(crate) struct SortScratch {
+    pairs: Vec<(u32, u32)>,
+    spare: Vec<(u32, u32)>,
+}
+
+/// Bits of the key sorted per radix pass.
+const RADIX_BITS: u32 = 8;
+const RADIX: usize = 1 << RADIX_BITS;
+const PASSES: usize = 32usize.div_ceil(RADIX_BITS as usize);
+
+/// The see-through triangles of the listed ranges as a triangle list (three vertex indices each), farthest from the eye
+/// first (ties in range then triangle order): exactly the order `far_first` gives for the same keys. `rows` is each
+/// range's placement (a 3x4 matrix) and `ranges` are `(first triangle, triangle count)`; a triangle's centroid is moved by
+/// its range's placement and its key is the squared distance of that point from `eye`.
+///
+/// Made to stream memory: each triangle is one `(key, triangle)` pair, sorted by a stable radix sort whose histograms are
+/// all counted while the pairs are made, so each pass only moves pairs, and the pairs are read and written in order
+/// instead of the keys being read through an index list. At 300,000 triangles that is the difference between being
+/// limited by the cache and not.
+pub(crate) fn order_translucent(
+    scratch: &mut SortScratch,
+    ranges: &[(u32, u32)],
+    rows: &[[[f32; 4]; 3]],
+    centroids: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    eye: [f32; 3],
+    out: &mut Vec<[u32; 3]>,
+) {
+    let SortScratch { pairs, spare } = scratch;
+    pairs.clear();
+    let mut counts = [[0usize; RADIX + 1]; PASSES];
+    for (&(first, count), m) in ranges.iter().zip(rows) {
+        for t in first..first + count {
+            let c = centroids[t as usize];
+            let mut d = 0.0f32;
+            for axis in 0..3 {
+                let w = m[axis][0] * c[0] + m[axis][1] * c[1] + m[axis][2] * c[2] + m[axis][3];
+                d += (w - eye[axis]) * (w - eye[axis]);
+            }
+            // Largest first: sort the complement of the bits ascending (finite keys of zero or more order as their bits do).
+            let key = !d.max(0.0).to_bits();
+            for (pass, histogram) in counts.iter_mut().enumerate() {
+                histogram[((key >> (pass as u32 * RADIX_BITS)) as usize & (RADIX - 1)) + 1] += 1;
+            }
+            pairs.push((key, t));
+        }
+    }
+    let n = pairs.len();
+    spare.clear();
+    spare.resize(n, (0, 0));
+    for (pass, histogram) in counts.iter_mut().enumerate() {
+        if histogram.iter().any(|&c| c == n) {
+            continue; // every key has the same bits here: this pass would not move anything
+        }
+        for b in 0..RADIX {
+            histogram[b + 1] += histogram[b];
+        }
+        let shift = pass as u32 * RADIX_BITS;
+        for &pair in pairs.iter() {
+            let b = (pair.0 >> shift) as usize & (RADIX - 1);
+            spare[histogram[b]] = pair;
+            histogram[b] += 1;
+        }
+        std::mem::swap(pairs, spare);
+    }
+    out.clear();
+    out.extend(pairs.iter().map(|&(_, t)| triangles[t as usize]));
 }
 
 #[cfg(test)]
@@ -149,5 +221,93 @@ mod tests {
         assert_eq!(packed.colour, [0.5, 0.25, 0.125, 1.0]);
         assert_eq!(packed.opacity[0], 0.35);
         assert_eq!(PartGpu::new(&m, None, 1.0).colour[3], 0.0);
+    }
+
+    /// A few ranges of random centroids under random placements, as `sort_part_translucent` meets them.
+    fn scene(triangles_per_range: u32, ranges: u32, seed: u64) -> (Vec<(u32, u32)>, Vec<[[f32; 4]; 3]>, Vec<[f32; 3]>, Vec<[u32; 3]>) {
+        let mut state = seed;
+        let mut next = move || {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (state >> 40) as f32 / (1u64 << 24) as f32
+        };
+        let total = triangles_per_range * ranges;
+        let centroids: Vec<[f32; 3]> = (0..total).map(|_| [next() * 100.0 - 50.0, next() * 100.0 - 50.0, next() * 100.0 - 50.0]).collect();
+        let indices: Vec<[u32; 3]> = (0..total).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
+        let spans: Vec<(u32, u32)> = (0..ranges).map(|r| (r * triangles_per_range, triangles_per_range)).collect();
+        let rows: Vec<[[f32; 4]; 3]> = (0..ranges)
+            .map(|_| {
+                let s = 0.8 + next() * 0.4;
+                [[s, 0.0, 0.0, next() * 20.0 - 10.0], [0.0, s, 0.0, next() * 20.0 - 10.0], [0.0, 0.0, s, next() * 20.0 - 10.0]]
+            })
+            .collect();
+        (spans, rows, centroids, indices)
+    }
+
+    /// What `sort_part_translucent` did before: keys, `far_first`, gather.
+    fn old_order(ranges: &[(u32, u32)], rows: &[[[f32; 4]; 3]], centroids: &[[f32; 3]], indices: &[[u32; 3]], eye: [f32; 3]) -> Vec<[u32; 3]> {
+        let mut keys = Vec::new();
+        let mut triangles = Vec::new();
+        for (&(first, count), m) in ranges.iter().zip(rows) {
+            for t in first..first + count {
+                let c = centroids[t as usize];
+                let mut d = 0.0f32;
+                for axis in 0..3 {
+                    let w = m[axis][0] * c[0] + m[axis][1] * c[1] + m[axis][2] * c[2] + m[axis][3];
+                    d += (w - eye[axis]) * (w - eye[axis]);
+                }
+                keys.push(d);
+                triangles.push(t);
+            }
+        }
+        let mut sorted = Vec::new();
+        for i in far_first(&keys) {
+            let t = triangles[i as usize] as usize;
+            sorted.push(indices[t]);
+        }
+        sorted
+    }
+
+    #[test]
+    fn the_pair_sort_gives_the_order_the_index_sort_gave() {
+        let mut scratch = SortScratch::default();
+        let mut out = Vec::new();
+        for (seed, per_range, ranges) in [(1, 500, 7), (2, 3, 4), (3, 1, 1), (4, 2000, 3)] {
+            let (spans, rows, centroids, indices) = scene(per_range, ranges, seed);
+            for eye in [[0.0, 0.0, 200.0], [30.0, -40.0, 10.0], [-500.0, 20.0, 0.0]] {
+                order_translucent(&mut scratch, &spans, &rows, &centroids, &indices, eye, &mut out);
+                assert_eq!(out, old_order(&spans, &rows, &centroids, &indices, eye), "seed {seed}, eye {eye:?}");
+            }
+        }
+        // Equal keys keep range then triangle order, and nothing at all gives nothing.
+        let same = vec![[1.0, 2.0, 3.0]; 5];
+        let identity = [[[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]];
+        let five: Vec<[u32; 3]> = (0..5).map(|t| [t * 3, t * 3 + 1, t * 3 + 2]).collect();
+        order_translucent(&mut scratch, &[(0, 5)], &identity, &same, &five, [0.0; 3], &mut out);
+        assert_eq!(out, five);
+        order_translucent(&mut scratch, &[], &[], &[], &[], [0.0; 3], &mut out);
+        assert!(out.is_empty());
+    }
+
+    /// Timing, not a check: `cargo test --release -p svf-render sort_timing -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing, run by hand"]
+    fn sort_timing_at_300k_triangles() {
+        let (spans, rows, centroids, indices) = scene(4925, 64, 9);
+        let eyes = [[0.0, 0.0, 200.0], [30.0, -40.0, 10.0], [-120.0, 20.0, 60.0], [5.0, 5.0, 5.0]];
+        let mut scratch = SortScratch::default();
+        let mut out = Vec::new();
+        let (mut old_ms, mut new_ms) = (0.0, 0.0);
+        let rounds = 20;
+        for round in 0..rounds {
+            let eye = eyes[round % eyes.len()];
+            let started = std::time::Instant::now();
+            let old = old_order(&spans, &rows, &centroids, &indices, eye);
+            old_ms += started.elapsed().as_secs_f64() * 1000.0;
+            let started = std::time::Instant::now();
+            order_translucent(&mut scratch, &spans, &rows, &centroids, &indices, eye, &mut out);
+            new_ms += started.elapsed().as_secs_f64() * 1000.0;
+            assert_eq!(old, out);
+        }
+        eprintln!("315,200 triangles: index sort {:.1} ms, pair sort {:.1} ms (mean of {rounds})", old_ms / rounds as f64, new_ms / rounds as f64);
     }
 }

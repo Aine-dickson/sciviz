@@ -156,11 +156,21 @@ with about 75% confidence that SVF produces valuable output across several subje
   re-run the same orbit is 5.9 ms (161 fps); tolerance 5 % gives median 6.0 ms but 95th 25.9 ms. The governor
   correctly tried 0.85 during orbit, saw no gain, reverted and held. So the governor serves pixel-bound machines (weak GPUs,
   4K); the orbit stall needs step 3.
-  **Next action (step 3, plan with Opus first):** make the sort cheap while the camera moves: sort at most every N ms with a budget
-  and always on settle, and/or off the render thread (native; wasm has no threads), and/or LOD for the 315k shell, and/or
-  order-independent transparency as a fallback (changes the look, so a design decision). Then: capture path reuse of
-  targets and GPU swizzle (only matters for the Rux image path), MSAA for the still frame, the shared-texture path (Rux owner).
-  Not tested on a weak machine; only simulated (`SVF_TARGET_FPS`).
+  **Step 3 done (2026-12-03, committed): the sort.** (1) `parts::order_translucent`: pair radix sort (8-bit digits, histograms
+  counted while the keys are made, `[u32;3]` triangle gather, buffers reused): **exact, bit-identical frames**, 21.3 ms to 8.9 ms
+  for 315,200 triangles (`cargo test --release -p svf-render sort_timing -- --ignored --nocapture`); the old `far_first` is
+  now the test reference. Orbit in the explorer with an exact sort every frame: 22.3 ms to 15.1 ms (65 fps). (2) Sort throttle:
+  `SceneRenderer::set_sort_allowed` and `Governor::sort_allowed`; when a scale step does not help the governor tries throttling
+  the sort of a moving picture to one per 100 ms (exact again the moment it stops), keeps it only if it helped by 10 %, lifts it
+  first when the load drops. Orbit with the governor and `SVF_TARGET_FPS=120`: **124.7 fps, median 6.3 ms, 95th 20.4 ms, scale
+  stayed 1.0** (was 45 fps). 797 tests pass; browser `drive_input.py` passes.
+  **Not tested on a weak machine; only simulated (`SVF_TARGET_FPS`).** Remaining options, not needed on this machine: sort off
+  the render thread (native only), LOD for the 315k shell (content decision), order-independent transparency (changes the look;
+  owner's decision), MSAA for the still frame, the capture-path fixes (target reuse, GPU swizzle) and the Rux shared texture
+  (only the Rux image path needs them). **Next action:** the user hand-tests orbit and zoom on the heartbeat
+  (`svf-explorer --structure fixtures\items\heartbeat.item.ron --timeline story`, a build from this branch; the explorer
+  exe in `target/release` was locked by running windows, so the fresh one is `target/release/deps/svf_explorer.exe`), and says if
+  the stale order during fast motion is visible anywhere; then decide whether to merge `c10-heartbeat-cycle`.
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified

@@ -156,7 +156,10 @@ struct PartMode {
     /// Every triangle of the authored mesh in order; opaque parts are drawn as runs of it.
     index_buffer: wgpu::Buffer,
     /// The same indices on the CPU, to build the sorted see-through list.
-    indices: Vec<u32>,
+    indices: Vec<[u32; 3]>,
+    /// What the see-through sort reuses each frame, and the sorted triangles it leaves for the upload.
+    sort_scratch: parts::SortScratch,
+    sorted: Vec<[u32; 3]>,
     /// `(first triangle, triangle count)` of each range.
     ranges: Vec<(u32, u32)>,
     /// Each triangle's centroid in the authored mesh.
@@ -449,6 +452,8 @@ pub struct SceneRenderer {
     sort_tolerance: f32,
     /// The fraction of the frame the scene is drawn at before it is enlarged; 1.0 draws the frame directly.
     render_scale: f32,
+    /// Whether the next frame may order its see-through triangles; see [`Self::set_sort_allowed`].
+    sort_allowed: bool,
     upscaler: upscale::Upscaler,
     /// The texture the scaled scene is drawn into, made when first needed and again after a resize.
     scale_target: Option<upscale::ScaleTarget>,
@@ -533,6 +538,14 @@ impl SceneRenderer {
     /// colour texture), and made again after a resize.
     pub fn set_render_scale(&mut self, scale: f32) {
         self.render_scale = if scale.is_finite() { scale.clamp(0.25, 1.0) } else { 1.0 };
+    }
+
+    /// Whether the next frame may order its see-through triangles (default true). A host short of time says false for
+    /// the frames of a moving picture (`pace::Governor::sort_allowed`): the frame is drawn with the order of the last
+    /// sort, which is a little stale and errs only among triangles nearly as far from the eye as each other, and the
+    /// order stays due, so the first frame that is allowed to sort does. A screenshot always sorts.
+    pub fn set_sort_allowed(&mut self, allowed: bool) {
+        self.sort_allowed = allowed;
     }
 
     /// The scale set by [`Self::set_render_scale`].
@@ -961,6 +974,7 @@ impl SceneRenderer {
             sort_pending: true,
             sort_tolerance: DEFAULT_SORT_TOLERANCE,
             render_scale: 1.0,
+            sort_allowed: true,
             upscaler,
             scale_target: None,
             _depth_texture: depth_texture,
@@ -1119,7 +1133,9 @@ impl SceneRenderer {
         self.part = Some(PartMode {
             vertex_buffer,
             index_buffer,
-            indices: smooth_indices,
+            indices: smooth_indices.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect(),
+            sort_scratch: parts::SortScratch::default(),
+            sorted: Vec::new(),
             states: vec![None; ranges.len()],
             ranges,
             centroids,
@@ -1203,14 +1219,24 @@ impl SceneRenderer {
         Ok(())
     }
 
+    /// Order the see-through triangles for a frame, unless the host has not allowed it (the order then stays due).
+    fn sort_for_draw(&mut self, allowed: bool) {
+        if self.part.is_some() {
+            self.sort_pending = false;
+        } else if allowed && std::mem::take(&mut self.sort_pending) {
+            self.sort_translucent();
+        }
+        self.sort_part_translucent(allowed);
+    }
+
     /// Order the part path's see-through triangles farthest from the eye first, if anything they depend on changed.
-    fn sort_part_translucent(&mut self) {
+    fn sort_part_translucent(&mut self, allowed: bool) {
         let eye = self.camera.look_at().position().to_array();
         let eye = [eye[0] as f32, eye[1] as f32, eye[2] as f32];
         let tolerance = self.sort_tolerance;
         let reach = (self.camera.look_at().position() - self.camera.look_at().target()).length() as f32;
         let Some(part) = self.part.as_mut() else { return };
-        if !std::mem::take(&mut part.sort_pending) {
+        if !allowed || !std::mem::take(&mut part.sort_pending) {
             return;
         }
         let now: Vec<Option<([[f32; 4]; 3], f32)>> = part.states.iter().map(|s| s.map(|g| (g.rows, g.opacity[0]))).collect();
@@ -1219,32 +1245,17 @@ impl SceneRenderer {
         }
         part.sorted_eye = eye;
         part.sorted_states = now;
-        let mut keys: Vec<f32> = Vec::new();
-        let mut triangles: Vec<u32> = Vec::new();
+        let mut ranges: Vec<(u32, u32)> = Vec::with_capacity(part.translucent_ranges.len());
+        let mut rows: Vec<[[f32; 4]; 3]> = Vec::with_capacity(part.translucent_ranges.len());
         for &k in &part.translucent_ranges {
             let Some(state) = part.states[k] else { continue };
-            let (first, count) = part.ranges[k];
-            let m = state.rows;
-            for t in first..first + count {
-                let c = part.centroids[t as usize];
-                let mut d = 0.0f32;
-                for axis in 0..3 {
-                    let w = m[axis][0] * c[0] + m[axis][1] * c[1] + m[axis][2] * c[2] + m[axis][3];
-                    d += (w - eye[axis]) * (w - eye[axis]);
-                }
-                keys.push(d);
-                triangles.push(t);
-            }
+            ranges.push(part.ranges[k]);
+            rows.push(state.rows);
         }
-        let order = parts::far_first(&keys);
-        let mut sorted: Vec<u32> = Vec::with_capacity(order.len() * 3);
-        for i in order {
-            let t = triangles[i as usize] as usize;
-            sorted.extend_from_slice(&part.indices[t * 3..t * 3 + 3]);
-        }
-        part.translucent_count = sorted.len() as u32;
-        if !sorted.is_empty() {
-            self.queue.write_buffer(&part.translucent_buffer, 0, bytemuck::cast_slice(&sorted));
+        parts::order_translucent(&mut part.sort_scratch, &ranges, &rows, &part.centroids, &part.indices, eye, &mut part.sorted);
+        part.translucent_count = (part.sorted.len() * 3) as u32;
+        if !part.sorted.is_empty() {
+            self.queue.write_buffer(&part.translucent_buffer, 0, bytemuck::cast_slice(&part.sorted));
         }
     }
 
@@ -1296,10 +1307,7 @@ impl SceneRenderer {
 
     /// Draw the reference grid and axes, then present the frame.
     pub fn render(&mut self) -> Result<(), RenderError> {
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(self.sort_allowed);
         self.prepare_scale_target();
         match &self.target {
             #[cfg(feature = "winit")]
@@ -1332,10 +1340,7 @@ impl SceneRenderer {
     /// Draw the scene into a texture view the **host** owns (any size equal to the renderer's, in the renderer's colour
     /// format). For a host that already composes its own frame.
     pub fn render_into(&mut self, view: &wgpu::TextureView) {
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(self.sort_allowed);
         self.prepare_scale_target();
         self.draw_to(view);
     }
@@ -1531,10 +1536,7 @@ impl SceneRenderer {
                 "capture size {width}x{height} exceeds the GPU texture limit {limit}"
             )));
         }
-        if std::mem::take(&mut self.sort_pending) && self.part.is_none() {
-            self.sort_translucent();
-        }
-        self.sort_part_translucent();
+        self.sort_for_draw(true);
         let swap_channels = match self.config.format {
             wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba8UnormSrgb => false,
             wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb => true,

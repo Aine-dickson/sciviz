@@ -8,6 +8,9 @@
 //! - A step down is kept only if it made the median at least 10 % better. If not, the cost is not pixels (the CPU is
 //!   the limit), so the step is undone and no further step down is tried for [`HOLD_FRAMES`] frames: blurring the
 //!   picture would buy nothing.
+//! - When that happens the governor tries its second lever: while the picture moves, order the see-through triangles at
+//!   most every [`SORT_INTERVAL_MS`] (the host asks `sort_allowed` each frame), and always order them exactly once it
+//!   stops. That too is kept only if it helped by 10 %.
 //! - After [`UP_AFTER`] frames at or under the target, one rung back up is tried; if that makes the median slow again
 //!   it is undone and the wait before the next try doubles (up to [`UP_AFTER_MAX`]).
 //! - Once the picture has stopped moving for [`SETTLE_MS`], the next frame is full resolution.
@@ -22,6 +25,8 @@ pub const HOLD_FRAMES: u32 = 300;
 pub const UP_AFTER: u32 = 60;
 /// The longest wait between tries upward.
 pub const UP_AFTER_MAX: u32 = 600;
+/// While the sort is throttled, the least time between two sorts of a moving picture, in milliseconds.
+pub const SORT_INTERVAL_MS: f64 = 100.0;
 /// How long the picture must stand still before the full-resolution frame is drawn, in milliseconds.
 pub const SETTLE_MS: f64 = 150.0;
 /// A gap longer than this between two moving frames starts a new gesture; it is not counted as a frame time.
@@ -35,6 +40,10 @@ enum Trial {
     Down { before: f64 },
     /// A step up was just made.
     Up,
+    /// The sort was just throttled; `before` is the median that justified it.
+    Throttle { before: f64 },
+    /// The sort throttle was just lifted.
+    Release,
 }
 
 /// Chooses the render scale for each frame. See the module notes for the rules.
@@ -56,6 +65,11 @@ pub struct Governor {
     drawn: f32,
     /// Every moving frame is drawn at this scale and nothing is learned (for tests and measuring).
     pinned: Option<f32>,
+    /// The see-through sort is throttled while the picture moves.
+    throttled: bool,
+    last_sort_ms: Option<f64>,
+    /// Whether the frame last handed out may sort.
+    sort_now: bool,
 }
 
 impl Governor {
@@ -75,6 +89,9 @@ impl Governor {
             up_after: UP_AFTER,
             drawn: 1.0,
             pinned: None,
+            throttled: false,
+            last_sort_ms: None,
+            sort_now: true,
         }
     }
 
@@ -100,6 +117,7 @@ impl Governor {
         if !moving {
             let settled = self.last_moving_ms.is_none_or(|last| now_ms - last >= SETTLE_MS);
             self.drawn = if settled { 1.0 } else { self.moving_scale() };
+            self.sort_now = true;
             return self.drawn;
         }
         // A gap since the last moving frame is a pause between gestures, not a slow frame.
@@ -122,7 +140,24 @@ impl Governor {
             self.adapt();
         }
         self.drawn = self.moving_scale();
+        self.sort_now = !self.throttled || self.last_sort_ms.is_none_or(|last| now_ms - last >= SORT_INTERVAL_MS);
+        if self.sort_now {
+            self.last_sort_ms = Some(now_ms);
+        }
         self.drawn
+    }
+
+    /// Whether the frame just returned by [`Self::frame`] may order the see-through triangles. Always true for a frame
+    /// of a picture that is not moving, so the picture that stands still is exact.
+    #[must_use]
+    pub const fn sort_allowed(&self) -> bool {
+        self.sort_now
+    }
+
+    /// Whether the sort is being throttled while the picture moves.
+    #[must_use]
+    pub const fn sort_throttled(&self) -> bool {
+        self.throttled
     }
 
     /// When the host must draw one more frame (at full resolution) although nothing moves, or `None` if the last
@@ -165,10 +200,37 @@ impl Governor {
                     self.trial = Trial::None;
                     self.intervals.clear();
                 } else {
-                    // Pixels were not the limit: undo, and stop trying for a while.
+                    // Pixels were not the limit: undo. If the sort is not throttled yet, try that; if it is, stop trying.
                     self.change_level(self.level - 1, Trial::None);
+                    if self.throttled {
+                        self.hold = HOLD_FRAMES;
+                    } else {
+                        self.throttled = true;
+                        self.trial = Trial::Throttle { before };
+                    }
+                }
+            }
+            Trial::Throttle { before } => {
+                if median <= before * 0.9 {
+                    self.trial = Trial::None;
+                    self.intervals.clear();
+                } else {
+                    self.throttled = false;
+                    self.trial = Trial::None;
+                    self.intervals.clear();
                     self.hold = HOLD_FRAMES;
                 }
+            }
+            Trial::Release => {
+                if slow {
+                    self.throttled = true;
+                    self.up_after = (self.up_after * 2).min(UP_AFTER_MAX);
+                } else {
+                    self.up_after = UP_AFTER;
+                }
+                self.trial = Trial::None;
+                self.steady = 0;
+                self.intervals.clear();
             }
             Trial::Up => {
                 if slow {
@@ -183,8 +245,16 @@ impl Governor {
             Trial::None => {
                 if slow && self.level < self.lowest && self.hold == 0 {
                     self.change_level(self.level + 1, Trial::Down { before: median });
-                } else if median <= 1.05 * self.target_ms && self.level > 0 && self.steady >= self.up_after {
-                    self.change_level(self.level - 1, Trial::Up);
+                } else if median <= 1.05 * self.target_ms && self.steady >= self.up_after && (self.throttled || self.level > 0) {
+                    if self.throttled {
+                        // Lift the throttle first: an exact order costs the student nothing to see, a blurred picture does.
+                        self.throttled = false;
+                        self.trial = Trial::Release;
+                        self.intervals.clear();
+                        self.steady = 0;
+                    } else {
+                        self.change_level(self.level - 1, Trial::Up);
+                    }
                 }
             }
         }
@@ -207,6 +277,21 @@ mod tests {
             chosen.push(scale);
         }
         chosen
+    }
+
+    /// Like `drive`, but the cost also depends on whether the frame sorted (`sorted_cost` extra when it did).
+    fn drive_sorting(g: &mut Governor, clock: &mut f64, frames: usize, cost: impl Fn(f32, bool) -> f64) -> (Vec<f32>, Vec<bool>) {
+        let mut scale = g.frame(*clock, true);
+        let mut allowed = g.sort_allowed();
+        let (mut scales, mut sorts) = (vec![scale], vec![allowed]);
+        for _ in 0..frames {
+            *clock += cost(scale, allowed);
+            scale = g.frame(*clock, true);
+            allowed = g.sort_allowed();
+            scales.push(scale);
+            sorts.push(allowed);
+        }
+        (scales, sorts)
     }
 
     /// A GPU-bound machine: frame time follows the pixel count.
@@ -310,6 +395,51 @@ mod tests {
         assert_eq!(g.settle_deadline(), None);
         g.frame(0.0, true);
         assert_eq!(g.settle_deadline(), None);
+    }
+
+    #[test]
+    fn when_the_sort_is_the_cost_the_governor_throttles_it_and_not_the_resolution() {
+        // 6 ms a frame, plus 18 ms when the frame sorts, whatever the resolution: the sort is the limit.
+        let cost = |_: f32, sorted: bool| 6.0 + if sorted { 18.0 } else { 0.0 };
+        let mut g = Governor::new(TARGET);
+        let mut clock = 0.0;
+        let (scales, sorts) = drive_sorting(&mut g, &mut clock, 200, cost);
+        assert!(g.sort_throttled(), "the sort is throttled");
+        assert_eq!(*scales.last().unwrap(), 1.0, "and the picture is not blurred for it");
+        let late = &sorts[100..];
+        let sorted = late.iter().filter(|&&s| s).count();
+        assert!(sorted > 0 && sorted * 4 < late.len(), "a sort now and then, not every frame: {sorted} of {}", late.len());
+    }
+
+    #[test]
+    fn a_throttle_that_does_not_help_is_lifted() {
+        // 30 ms whatever is done.
+        let mut g = Governor::new(TARGET);
+        let mut clock = 0.0;
+        drive_sorting(&mut g, &mut clock, 120, |_, _| 30.0);
+        assert!(!g.sort_throttled());
+    }
+
+    #[test]
+    fn the_throttle_is_lifted_when_the_load_drops() {
+        let mut g = Governor::new(TARGET);
+        let mut clock = 0.0;
+        drive_sorting(&mut g, &mut clock, 120, |_, sorted| 6.0 + if sorted { 18.0 } else { 0.0 });
+        assert!(g.sort_throttled());
+        drive_sorting(&mut g, &mut clock, 300, |_, sorted| 4.0 + if sorted { 3.0 } else { 0.0 });
+        assert!(!g.sort_throttled(), "a light scene sorts every frame again");
+    }
+
+    #[test]
+    fn a_picture_that_stands_still_always_sorts() {
+        let mut g = Governor::new(TARGET);
+        let mut clock = 0.0;
+        drive_sorting(&mut g, &mut clock, 120, |_, sorted| 6.0 + if sorted { 18.0 } else { 0.0 });
+        assert!(g.sort_throttled());
+        for k in 0..10 {
+            g.frame(clock + 1.0 + f64::from(k), false);
+            assert!(g.sort_allowed());
+        }
     }
 
     #[test]
