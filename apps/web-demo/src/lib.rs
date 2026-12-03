@@ -33,6 +33,10 @@ struct Shared {
     playing: bool,
     last_ms: Option<f64>,
     frames: u32,
+    /// How much of a moving picture to draw (`svf_render::pace`); the picture is drawn in full once it stops.
+    governor: svf_render::pace::Governor,
+    /// The camera of the last frame, to tell whether the picture moved.
+    last_camera: Option<svf_core::camera::Camera3>,
 }
 
 struct App {
@@ -127,6 +131,7 @@ impl ApplicationHandler for App {
                 if let Some(r) = s.renderer.as_mut() {
                     let _ = r.resize(size);
                 }
+                window.request_redraw();
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let camera = s.renderer.as_ref().map(|r| *r.camera());
@@ -179,7 +184,13 @@ impl ApplicationHandler for App {
                 let Some(renderer) = s.renderer.as_mut() else { return };
                 let now = now_ms();
                 if s.playing {
-                    let dt = s.last_ms.map_or(0.0, |l| (now - l) / 1000.0);
+                    // The host page sets how fast scene time runs: `window.svf_speed = 2` is twice as fast (default 1).
+                    let speed = web_sys::window()
+                        .and_then(|w| js_sys::Reflect::get(&w, &JsValue::from_str("svf_speed")).ok())
+                        .and_then(|v| v.as_f64())
+                        .filter(|v| v.is_finite() && *v >= 0.0)
+                        .unwrap_or(1.0);
+                    let dt = s.last_ms.map_or(0.0, |l| (now - l) / 1000.0) * speed;
                     let duration = s.scene.duration().unwrap_or(0.0);
                     let repeats = s.scene.repeats();
                     let t = if repeats { s.scene.time() + dt } else { (s.scene.time() + dt).min(duration) };
@@ -195,6 +206,12 @@ impl ApplicationHandler for App {
                     }
                 }
                 s.last_ms = Some(now);
+                // Less of a moving picture on a computer too slow for all of it; all of it once it stops.
+                let camera = *renderer.camera();
+                let moved = s.last_camera.replace(camera).is_some_and(|last| last != camera);
+                let scale = s.governor.frame(now, moved || s.playing);
+                renderer.set_render_scale(scale);
+                publish("svf_scale", &JsValue::from_f64(f64::from(renderer.render_scale())));
                 let size = window.inner_size();
                 refresh_overlay(&s.scene, renderer, &mut s.kit, [size.width, size.height]);
                 if let Err(error) = renderer.render() {
@@ -203,7 +220,12 @@ impl ApplicationHandler for App {
                 s.frames += 1;
                 publish("svf_frames", &JsValue::from_f64(f64::from(s.frames)));
                 publish("svf_time", &JsValue::from_f64(s.scene.time()));
-                window.request_redraw();
+                // A page that is not changing draws nothing (a weak laptop's battery and heat): keep going while the
+                // timeline plays, for the first few frames (a test harness waits for them), and until the full-size
+                // frame after a gesture has been drawn. A gesture, a resize or a new camera asks for its own redraw.
+                if s.playing || s.frames < 10 || s.governor.settle_deadline().is_some() {
+                    window.request_redraw();
+                }
             }
             _ => {}
         }
@@ -265,6 +287,12 @@ pub fn start() {
             playing: query("play").is_some(),
             last_ms: None,
             frames: 0,
+            // `?scale=0.5` draws every moving frame at that scale (the full-size frame still follows when it stops).
+            governor: match query("scale").and_then(|v| v.parse::<f32>().ok()) {
+                Some(scale) => svf_render::pace::Governor::pinned(1000.0 / 60.0, scale),
+                None => svf_render::pace::Governor::new(1000.0 / 60.0),
+            },
+            last_camera: None,
         }));
         let event_loop = EventLoop::new().expect("an event loop");
         event_loop.set_control_flow(ControlFlow::Poll);

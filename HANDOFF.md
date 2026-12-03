@@ -141,7 +141,26 @@ with about 75% confidence that SVF produces valuable output across several subje
   opacity changed (`sort_drifted`, tested). Heartbeat at 1080p, 90 frames/cycle: 25.3 ms (tolerance 0) to 22.2 ms (1 %) to
   18.6 ms (3 %); at 1 % the frames are bit-identical to the exact sort, at 3 % at most 7/255 off. Modest, because the beating
   heart moves a see-through part more than 1 % on most frames. Remaining 1080p cost is GPU fill plus the sort that still runs.
-  Not done: sorting off the render thread (and wasm has no threads), steps 2-6. Workspace tests pass.
+  **Step 2 done (2026-12-03, committed on `c10-heartbeat-cycle`):** dynamic resolution. `SceneRenderer::set_render_scale`
+  (scene drawn into the top-left of a full-size texture, enlarged by `upscale.wgsl`, overlay drawn after at full size; 1.0 is
+  the old path, bit-identical), `svf_render::pace::Governor` (pure policy, 10 unit tests: steps down on slow frames, **keeps a step
+  only if it helped by 10 %**, climbs back, pauses between gestures ignored, full-size frame 150 ms after the picture stops),
+  wired into the explorer (`SVF_RENDER_SCALE`, `SVF_TARGET_FPS`, `SVF_SORT_TOLERANCE`, bench prints the scales used) and the web
+  demo (also stops drawing when idle; `svf_scale`; `?scale=` pins it; `drive_input.py` checks the idle and settle paths in a real
+  browser: all pass). Screenshots always full size. Evidence: `docs/evidence/c12-dynamic-resolution/`. 792 tests pass.
+  **Correction of the 50 ms figure:** that was the offscreen capture path (per-frame buffer allocation, synchronous full-size readback,
+  CPU colour swap), the path the Rux `<image>` probe uses. The live explorer window draws the heartbeat at about 6 ms a frame
+  (about 145 fps) at full size on this iGPU; a fixed 0.5 scale gives 4.6 ms.
+  **What the live bench shows (explorer, heartbeat, release, this iGPU):** orbiting costs 22 ms a frame (45 fps) at full size,
+  and a fixed 0.5 scale does not help (20.9 ms): the cost is the 315k-triangle see-through sort, not pixels. With the sort never
+  re-run the same orbit is 5.9 ms (161 fps); tolerance 5 % gives median 6.0 ms but 95th 25.9 ms. The governor
+  correctly tried 0.85 during orbit, saw no gain, reverted and held. So the governor serves pixel-bound machines (weak GPUs,
+  4K); the orbit stall needs step 3.
+  **Next action (step 3, plan with Opus first):** make the sort cheap while the camera moves: sort at most every N ms with a budget
+  and always on settle, and/or off the render thread (native; wasm has no threads), and/or LOD for the 315k shell, and/or
+  order-independent transparency as a fallback (changes the look, so a design decision). Then: capture path reuse of
+  targets and GPU swizzle (only matters for the Rux image path), MSAA for the still frame, the shared-texture path (Rux owner).
+  Not tested on a weak machine; only simulated (`SVF_TARGET_FPS`).
 - Regenerating the gut fixtures needs `datasets/bodyparts3d/gut-obj/` (unpacked from the zip, local only).
 
 ## Verified

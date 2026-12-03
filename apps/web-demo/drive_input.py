@@ -26,7 +26,7 @@ async def main(prefix):
     proc = subprocess.Popen([browser, "--headless=new", f"--remote-debugging-port={DEBUG}", f"--user-data-dir={profile}",
                              "--no-first-run", "--ignore-gpu-blocklist", "--window-size=1300,900",
                              "--enable-unsafe-webgpu", "--enable-features=Vulkan,WebGPU",
-                             f"http://127.0.0.1:{PORT}/index.html?t=26"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                             f"http://127.0.0.1:{PORT}/index.html?t=26&scale=0.5"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     failures = []
     try:
         ws_url = None
@@ -82,6 +82,14 @@ async def main(prefix):
                 return 1
             await shot("0-start")
 
+            # A paused page that nothing touches stops drawing (a weak laptop's battery and heat), and a gesture wakes it.
+            await asyncio.sleep(1.0)
+            idle_a = await js("window.svf_frames||0")
+            await asyncio.sleep(1.5)
+            idle_b = await js("window.svf_frames||0")
+            check("an idle paused page draws no frames", idle_a == idle_b, (idle_a, idle_b))
+            check("the idle page is drawn at full size", await js("window.svf_scale") == 1, await js("window.svf_scale"))
+
             async def mouse(kind, x, y, button="left", buttons=1):
                 await call("Input.dispatchMouseEvent", type=kind, x=x, y=y, button=button, buttons=buttons, clickCount=1)
 
@@ -90,11 +98,17 @@ async def main(prefix):
             await mouse("mousePressed", 640, 400)
             for i in range(1, 11):
                 await mouse("mouseMoved", 640 + 12 * i, 400 + 3 * i)
+            await asyncio.sleep(0.1)
+            check("during a gesture the picture is drawn at the pinned scale", await js("window.svf_scale") == 0.5, await js("window.svf_scale"))
             await mouse("mouseReleased", 760, 430, buttons=0)
             await asyncio.sleep(0.3)
             e1 = await eye()
             check("left-drag orbits (camera moved)", e1 is not None, e1)
             await shot("1-orbit")
+            check("after a gesture the picture is full size again", await js("window.svf_scale") == 1, await js("window.svf_scale"))
+            settled_a = await js("window.svf_frames||0")
+            await asyncio.sleep(0.8)
+            check("and the page is idle again", settled_a == await js("window.svf_frames||0"), settled_a)
 
             # Zoom: a wheel step changes the camera; the opposite step brings it back.
             await call("Input.dispatchMouseEvent", type="mouseWheel", x=640, y=400, deltaX=0, deltaY=-300)

@@ -11,8 +11,10 @@ use bytemuck::{Pod, Zeroable};
 
 pub use wgpu;
 pub mod overlay;
+pub mod pace;
 mod overlay_gpu;
 mod parts;
+mod upscale;
 use svf_core::{
     boundary_axial_glyphs::BoundaryAxialGlyphSet3,
     camera::{Camera3, LookAtCamera, PerspectiveProjection, Projection3},
@@ -445,6 +447,11 @@ pub struct SceneRenderer {
     /// How far the eye or a see-through part may drift from the last sort before the order is redone, as a fraction
     /// of the eye's distance from its target. 0 sorts on every change; see [`Self::set_sort_tolerance`].
     sort_tolerance: f32,
+    /// The fraction of the frame the scene is drawn at before it is enlarged; 1.0 draws the frame directly.
+    render_scale: f32,
+    upscaler: upscale::Upscaler,
+    /// The texture the scaled scene is drawn into, made when first needed and again after a resize.
+    scale_target: Option<upscale::ScaleTarget>,
 }
 
 impl SceneRenderer {
@@ -517,6 +524,21 @@ impl SceneRenderer {
             part.must_sort = true;
             part.sort_pending = true;
         }
+    }
+
+    /// Draws the scene at `scale` of the frame's size (0.25 to 1.0) and enlarges it, while the overlay (labels, key,
+    /// caption) stays at full size. For a computer too slow to draw every pixel of a moving picture; `pace::Governor`
+    /// chooses the scale, and a host sets 1.0 for the frame it draws once the picture stands still. At 1.0 nothing
+    /// changes: the scene is drawn straight into the frame. The enlarging texture is kept once made (one frame-sized
+    /// colour texture), and made again after a resize.
+    pub fn set_render_scale(&mut self, scale: f32) {
+        self.render_scale = if scale.is_finite() { scale.clamp(0.25, 1.0) } else { 1.0 };
+    }
+
+    /// The scale set by [`Self::set_render_scale`].
+    #[must_use]
+    pub const fn render_scale(&self) -> f32 {
+        self.render_scale
     }
 
     /// Whether the camera headlight shades the mesh surface.
@@ -910,6 +932,7 @@ impl SceneRenderer {
             tracing_adapter_info(adapter);
         }
         let overlay = overlay_gpu::OverlayRenderer::new(&device, config.format, DEPTH_FORMAT);
+        let upscaler = upscale::Upscaler::new(&device, config.format);
 
         let renderer = Self {
             target,
@@ -937,6 +960,9 @@ impl SceneRenderer {
             translucent_triangles: index_sets.translucent_triangles,
             sort_pending: true,
             sort_tolerance: DEFAULT_SORT_TOLERANCE,
+            render_scale: 1.0,
+            upscaler,
+            scale_target: None,
             _depth_texture: depth_texture,
             depth_view,
             overlay,
@@ -1260,6 +1286,7 @@ impl SceneRenderer {
                 *texture = offscreen_texture(&self.device, width, height, self.config.format);
             }
         }
+        self.scale_target = None;
         let (depth_texture, depth_view) =
             create_depth_target(&self.device, width, height);
         self._depth_texture = depth_texture;
@@ -1273,6 +1300,7 @@ impl SceneRenderer {
             self.sort_translucent();
         }
         self.sort_part_translucent();
+        self.prepare_scale_target();
         match &self.target {
             #[cfg(feature = "winit")]
             Target::Window { surface, window, srgb_view, .. } => {
@@ -1308,6 +1336,7 @@ impl SceneRenderer {
             self.sort_translucent();
         }
         self.sort_part_translucent();
+        self.prepare_scale_target();
         self.draw_to(view);
     }
 
@@ -1331,17 +1360,63 @@ impl SceneRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("svf-reference-frame-encoder"),
         });
-        self.encode_scene(&mut encoder, view, &self.depth_view);
+        self.encode_frame(&mut encoder, view, &self.depth_view, self.scale_target.as_ref());
         self.queue.submit([encoder.finish()]);
     }
 
-    /// Record the scene pass into `encoder`. Shared by the window frame and
-    /// the offscreen capture, so both draw exactly the same thing.
+    /// Make the enlarging texture if the scale needs it and the frame has a new size.
+    fn prepare_scale_target(&mut self) {
+        let size = [self.config.width, self.config.height];
+        if self.render_scale < 1.0 && self.scale_target.as_ref().is_none_or(|target| target.size != size) {
+            self.scale_target = Some(self.upscaler.target(&self.device, self.config.format, size));
+        }
+    }
+
+    /// One frame into `final_view`: straight, or, at a scale below 1.0 with a `scale_target` of the frame's size, the
+    /// scene at that fraction of the size, enlarged, then the overlay at full size on top.
+    fn encode_frame(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        final_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        scale_target: Option<&upscale::ScaleTarget>,
+    ) {
+        let Some(target) = scale_target.filter(|_| self.render_scale < 1.0) else {
+            self.encode_scene(encoder, final_view, depth_view, None);
+            return;
+        };
+        let picture = upscale::scaled_size(target.size, self.render_scale);
+        self.encode_scene(encoder, &target.view, depth_view, Some(picture));
+        self.upscaler.encode(&self.queue, encoder, target, picture, final_view);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("svf-overlay-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: final_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: depth_view,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Discard }),
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        self.overlay.draw(&mut pass);
+    }
+
+    /// Record the scene pass into `encoder`. Shared by the window frame and the offscreen capture, so both draw exactly
+    /// the same thing. With `picture` (a size in pixels) the scene is drawn into that top-left part of the target and
+    /// the overlay is left out, for the scaled path, which draws it after enlarging.
     fn encode_scene(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         color_view: &wgpu::TextureView,
         depth_view: &wgpu::TextureView,
+        picture: Option<[u32; 2]>,
     ) {
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1372,6 +1447,10 @@ impl SceneRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
+            if let Some([width, height]) = picture {
+                pass.set_viewport(0.0, 0.0, width as f32, height as f32, 0.0, 1.0);
+                pass.set_scissor_rect(0, 0, width, height);
+            }
 
             // Draw opaque mesh first so it establishes depth. Reference lines
             // follow with depth testing but without writing depth, allowing
@@ -1430,7 +1509,9 @@ impl SceneRenderer {
             }
 
             // The 2D overlay over everything, with no depth test.
-            self.overlay.draw(&mut pass);
+            if picture.is_none() {
+                self.overlay.draw(&mut pass);
+            }
         }
     }
 
@@ -1494,7 +1575,8 @@ impl SceneRenderer {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("svf-capture-encoder"),
         });
-        self.encode_scene(&mut encoder, &color_view, &depth_view);
+        let scale_target = (self.render_scale < 1.0).then(|| self.upscaler.target(&self.device, self.config.format, [width, height]));
+        self.encode_frame(&mut encoder, &color_view, &depth_view, scale_target.as_ref());
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &color_texture,

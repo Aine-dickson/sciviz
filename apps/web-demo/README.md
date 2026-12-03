@@ -17,3 +17,5 @@ To look at it yourself, serve `apps/web-demo` (`python -m http.server -d apps/we
 known not to work yet (`docs/embedding.md`).
 
 `?bundle=<file.svfb>` loads an item bundle (made with `cargo run --release -p svf-core --example bundle -- pack <item.ron> <out.svfb>`, put beside `index.html`) instead of the embedded water item: `python apps/web-demo/drive.py 50 out.png --bundle digestive.svfb`.
+
+Frame pacing: a page that is not changing (paused, no input) stops drawing after its first frames, and a gesture, a resize or `?play=1` wakes it. While the picture moves, `svf_render::pace::Governor` may draw less of it on a slow computer; once it stops, the next frame is full size. `window.svf_scale` is the scale of the last frame (1 is full size). `?scale=0.5` pins the moving scale, which `drive_input.py` uses to check the settle path. A test harness that waits for more than the first 10 frames of a paused page will wait forever.

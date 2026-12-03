@@ -83,13 +83,15 @@ struct Bench {
     last: Option<std::time::Instant>,
     /// Per frame: clock, overlay, render and the whole frame interval, in milliseconds.
     frames: Vec<[f64; 4]>,
+    /// The render scale each of those frames was drawn at.
+    scales: Vec<f32>,
 }
 
 impl Bench {
     fn from_env() -> Option<Self> {
         let value = std::env::var("SVF_BENCH").ok()?;
         let (kind, seconds) = value.split_once(':')?;
-        Some(Self { orbit: kind == "orbit", seconds: seconds.parse().ok()?, started: None, last: None, frames: Vec::new() })
+        Some(Self { orbit: kind == "orbit", seconds: seconds.parse().ok()?, started: None, last: None, frames: Vec::new(), scales: Vec::new() })
     }
 
     fn summary(&self) -> String {
@@ -100,9 +102,19 @@ impl Bench {
             let at = |q: f64| v.get(((v.len().saturating_sub(1)) as f64 * q).round() as usize).copied().unwrap_or(0.0);
             format!("mean {mean:.1}, median {:.1}, 95th {:.1}, max {:.1}", at(0.5), at(0.95), at(1.0))
         };
+        let mut used: Vec<(f32, usize)> = Vec::new();
+        for &scale in &self.scales {
+            match used.iter_mut().find(|(s, _)| (*s - scale).abs() < 1e-3) {
+                Some((_, n)) => *n += 1,
+                None => used.push((scale, 1)),
+            }
+        }
+        used.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let scales = used.iter().map(|(s, n)| format!("{s:.2} x{n}")).collect::<Vec<_>>().join(", ");
         let wall = self.started.zip(self.last).map_or(0.0, |(a, b)| (b - a).as_secs_f64());
         format!(
-            "bench {}: {} frames in {wall:.2} s = {:.1} frames/s\n  clock ms: {}\n  overlay ms: {}\n  render ms: {}\n  frame interval ms: {}",
+            "bench {}: {} frames in {wall:.2} s = {:.1} frames/s\n  clock ms: {}\n  overlay ms: {}\n  render ms: {}\n  frame interval ms: {}
+  render scales: {scales}",
             if self.orbit { "orbit" } else { "play" },
             self.frames.len(),
             self.frames.len() as f64 / wall.max(1e-9),
@@ -226,6 +238,16 @@ struct Explorer {
     /// Font and glyph atlas for the overlay (labels, key, caption).
     text_kit: svf_render::overlay::TextKit,
     bench: Option<Bench>,
+    /// Chooses how much of a moving picture to draw (`svf_render::pace`); the picture is drawn in full once it stops.
+    governor: svf_render::pace::Governor,
+    /// `SVF_RENDER_SCALE=<0.25..1>` draws every frame at that scale and switches the governor off (for measuring).
+    fixed_scale: Option<f32>,
+    /// The camera of the last frame, to tell whether the picture moved.
+    last_camera: Option<svf_core::camera::Camera3>,
+    /// The clock the governor's times are read from.
+    started: std::time::Instant,
+    /// `SVF_SORT_TOLERANCE=<fraction>` (for measuring) has been given to the renderer.
+    tolerance_applied: bool,
 }
 
 impl Default for Explorer {
@@ -261,6 +283,11 @@ impl Explorer {
             frame_stats: FrameStats::default(),
             text_kit: svf_render::overlay::TextKit::new(),
             bench: None,
+            governor: svf_render::pace::Governor::new(1000.0 / std::env::var("SVF_TARGET_FPS").ok().and_then(|v| v.parse::<f64>().ok()).filter(|v| *v > 0.0).unwrap_or(60.0)),
+            fixed_scale: std::env::var("SVF_RENDER_SCALE").ok().and_then(|v| v.parse().ok()),
+            last_camera: None,
+            started: std::time::Instant::now(),
+            tolerance_applied: false,
         }
     }
 
@@ -930,7 +957,23 @@ impl ApplicationHandler for Explorer {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let playing = self.structure_scene.as_ref().is_some_and(|scene| scene.playing);
-        event_loop.set_control_flow(if playing { ControlFlow::Poll } else { ControlFlow::Wait });
+        // Not playing, but the last frame was drawn below full size: wake once the picture has stood still long
+        // enough and draw the full-size frame.
+        let settle_at = if playing || self.fixed_scale.is_some() {
+            None
+        } else {
+            self.governor.settle_deadline().map(|ms| self.started + std::time::Duration::from_secs_f64(ms / 1000.0))
+        };
+        event_loop.set_control_flow(match settle_at {
+            _ if playing => ControlFlow::Poll,
+            Some(at) if std::time::Instant::now() < at => ControlFlow::WaitUntil(at),
+            _ => ControlFlow::Wait,
+        });
+        if settle_at.is_some_and(|at| std::time::Instant::now() >= at) {
+            if let Some(window) = self.window.as_ref() {
+                window.request_redraw();
+            }
+        }
         if playing {
             if let Some(window) = self.window.as_ref() {
                 window.request_redraw();
@@ -1101,7 +1144,21 @@ impl ApplicationHandler for Explorer {
                     self.refresh_overlay(size);
                 }
                 let t2 = std::time::Instant::now();
+                let playing = self.structure_scene.as_ref().is_some_and(|scene| scene.playing);
+                let mut scale_used = 1.0;
                 if let Some(renderer) = self.renderer.as_mut() {
+                    // How much to draw: less while the picture moves on a computer too slow for all of it, all of it
+                    // once it stops.
+                    if !std::mem::replace(&mut self.tolerance_applied, true) {
+                        if let Some(fraction) = std::env::var("SVF_SORT_TOLERANCE").ok().and_then(|v| v.parse().ok()) {
+                            renderer.set_sort_tolerance(fraction);
+                        }
+                    }
+                    let camera = *renderer.camera();
+                    let moved = self.last_camera.replace(camera).is_some_and(|last| last != camera);
+                    let scale = self.fixed_scale.unwrap_or_else(|| self.governor.frame(self.started.elapsed().as_secs_f64() * 1000.0, moved || playing));
+                    renderer.set_render_scale(scale);
+                    scale_used = renderer.render_scale();
                     if let Err(error) = renderer.render() {
                         eprintln!("Render failed: {error}");
                         event_loop.exit();
@@ -1115,6 +1172,7 @@ impl ApplicationHandler for Explorer {
                     let interval = bench.last.map_or(0.0, |last| (t3 - last).as_secs_f64() * 1e3);
                     if bench.last.is_some() {
                         bench.frames.push([(t1 - t0).as_secs_f64() * 1e3, (t2 - t1).as_secs_f64() * 1e3, (t3 - t2).as_secs_f64() * 1e3, interval]);
+                        bench.scales.push(scale_used);
                     }
                     bench.last = Some(t3);
                     let done = bench.started.is_some_and(|s| (t3 - s).as_secs_f64() >= bench.seconds);

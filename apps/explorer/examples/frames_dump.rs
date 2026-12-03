@@ -34,11 +34,15 @@ fn run(args: &mut Vec<String>) -> Result<(), String> {
     std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
     let no_encode = args.iter().position(|a| a == "--no-encode").map(|at| args.remove(at)).is_some();
     let tolerance: Option<f32> = take(args, "--sort-tolerance").map(|v| v.parse().map_err(|_| "--sort-tolerance <fraction>")).transpose()?;
+    let scale: Option<f32> = take(args, "--scale").map(|v| v.parse().map_err(|_| "--scale <0.25..1>")).transpose()?;
     let config = parse_structure_args(args)?.ok_or("--structure <file> is required")?;
     let mut scene = StructureScene::load(&config)?;
     let cycle = scene.duration().ok_or("no timeline")?;
     let host = pollster::block_on(OffscreenHost::headless(w, h, svf_render::wgpu::TextureFormat::Bgra8UnormSrgb)).map_err(|e| e.to_string())?;
     let mut renderer = pollster::block_on(structure_renderer(host, &scene)).map_err(|e| e.to_string())?;
+    if let Some(scale) = scale {
+        renderer.set_render_scale(scale);
+    }
     if let Some(fraction) = tolerance {
         renderer.set_sort_tolerance(fraction);
     }
